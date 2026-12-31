@@ -1,0 +1,15 @@
+configuration:
+  currency:
+    name: Currency
+    description: Code shown in front of amounts (e.g. CHF or EUR).
+  ai_provider:
+    name: AI provider
+    description: >-
+      Optional. Lets the app fill in the fields from a photo. The provider you
+      choose needs its key below (for Ollama: its address). Leave the model
+      empty to use the default model.
+  chat_model:
+    name: Model for the assistant
+    description: Optional. Leave empty to use the same model as for photo recognition.
+network:
+  5050/tcp: Direct access without login (leave empty = only through Home Assistant)

@@ -19,6 +19,8 @@ const icon = name => h('i', { class: 'lucide lucide-' + name, 'aria-hidden': 'tr
 const iconBtn = (name, label, onclick, cls = '', extra = {}) =>
   h('button', { type: 'button', class: 'icon-btn ' + cls, title: label, 'aria-label': label, onclick, ...extra }, icon(name));
 const btn = (label, onclick, cls = '', ic) => h('button', { type: 'button', class: 'btn ' + cls, onclick }, ic && icon(ic), label);
+const { LANG, tr } = window.CT;
+const LOCALE = LANG === 'de' ? 'de-CH' : /^en\b/i.test(navigator.language) ? navigator.language : 'en-GB';
 const $ = id => document.getElementById(id);
 const store = {
   get(key, fallback) { return localStorage.getItem('ct-' + key) || fallback; },
@@ -26,7 +28,7 @@ const store = {
 };
 
 async function api(path, method = 'GET', payload) {
-  const opts = { method, headers: { 'X-Requested-With': 'fetch' } };
+  const opts = { method, headers: { 'X-Requested-With': 'fetch', 'X-Language': LANG } };
   if (payload instanceof FormData) opts.body = payload;
   else if (payload !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
@@ -34,9 +36,9 @@ async function api(path, method = 'GET', payload) {
   }
   let res;
   try { res = await fetch('api/' + path, opts); }
-  catch (e) { throw new Error('Keine Verbindung zum Add-on'); }
+  catch (e) { throw new Error(tr('Keine Verbindung zum Add-on')); }
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(json.error || 'Fehler ' + res.status), { status: res.status, info: json });
+  if (!res.ok) throw Object.assign(new Error(json.error || tr('Fehler {n}', { n: res.status })), { status: res.status, info: json });
   return json;
 }
 
@@ -48,7 +50,7 @@ function toast(message, { undo, error } = {}) {
   el.className = 'toast' + (error ? ' error' : '');
   el.replaceChildren(h('span', {}, message), undo ? h('button', {
     type: 'button', onclick: () => { el.hidden = true; guard(undo)(); },
-  }, 'Rückgängig') : '');
+  }, tr('Rückgängig')) : '');
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, undo ? 8000 : 4000);
@@ -70,7 +72,7 @@ function openDialog(title, { small, onclose, canClose } = {}) {
   const foot = h('div', { class: 'dlg-foot' });
   const dlg = h('dialog', { class: small ? 'small' : '' }, head, content, foot);
   const tryClose = async () => { if (!canClose || await canClose()) dlg.close(); };
-  head.append(iconBtn('x', 'Schliessen', tryClose));
+  head.append(iconBtn('x', tr('Schliessen'), tryClose));
   dlg.addEventListener('cancel', ev => { ev.preventDefault(); tryClose(); });
   dlg.addEventListener('close', () => {
     if (dlg.contains($('toast'))) document.body.append($('toast'));
@@ -86,7 +88,7 @@ function ask(title, lines, action, danger = true) {
     let answer = false;
     const d = openDialog(title, { small: true, onclose: () => resolve(answer) });
     d.content.append(...[lines].flat().map(l => h('p', {}, l)));
-    d.foot.append(btn('Abbrechen', d.close), btn(action, () => { answer = true; d.close(); }, danger ? 'danger' : 'primary'));
+    d.foot.append(btn(tr('Abbrechen'), d.close), btn(action, () => { answer = true; d.close(); }, danger ? 'danger' : 'primary'));
   });
 }
 
@@ -95,19 +97,20 @@ let S;
 const loadState = async () => { S = await api('state'); };
 const catById = id => S.categories.find(c => c.id === Number(id));
 const visible = cat => cat.fields.filter(f => !f.hidden);
-const num = (v, opts) => Number(v).toLocaleString('de-CH', opts);
+const num = (v, opts) => Number(v).toLocaleString(LOCALE, opts);
 const money = v => S.currency + ' ' + num(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const day = iso => iso.slice(0, 10).split('-').reverse().join('.');
+const day = iso => LANG === 'de' ? iso.slice(0, 10).split('-').reverse().join('.')
+  : new Date(iso.slice(0, 10) + 'T00:00').toLocaleDateString(LOCALE, { day: 'numeric', month: 'short', year: 'numeric' });
 const units = (cat, n) => num(n) + ' ' + (n === 1 ? cat.unit_one : cat.unit_many);
 const catIcon = (c, small) => h('span', { class: 'cat-icon' + (small ? ' small' : ''), style: { '--cat': c.color } }, icon(c.icon));
-const stars = n => h('span', { class: 'stars', role: 'img', 'aria-label': n + ' von 5 Sternen' },
+const stars = n => h('span', { class: 'stars', role: 'img', 'aria-label': tr('{n} von 5 Sternen', { n }) },
   [1, 2, 3, 4, 5].map(i => icon(i <= n ? 'star-filled' : 'star')));
-const STATUS = { expired: 'Abgelaufen', soon: 'Läuft bald ab', low: 'Nachkaufen' };
+const STATUS = { expired: tr('Abgelaufen'), soon: tr('Läuft bald ab'), low: tr('Nachkaufen') };
 const photoUrl = name => 'uploads/' + name;
 
 function text(f, v) {
   if (v === undefined || v === null) return '';
-  if (f.type === 'bool') return v ? 'Ja' : '';
+  if (f.type === 'bool') return v ? tr('Ja') : '';
   if (f.type === 'price') return money(v);
   if (f.type === 'date' || f.type === 'expiry') return day(v);
   if (f.type === 'number' || f.type === 'minstock') return num(v, { maximumFractionDigits: 6 }) + (f.unit ? ' ' + f.unit : '');
@@ -153,7 +156,7 @@ async function render() {
   if (leaveCheck && currentHash !== null && location.hash !== currentHash) {
     const target = location.hash;
     history.replaceState(null, '', currentHash || '#');
-    if (!await ask('Änderungen verwerfen?', 'Die Kategorie wurde noch nicht gespeichert.', 'Verwerfen')) return;
+    if (!await ask(tr('Änderungen verwerfen?'), tr('Die Kategorie wurde noch nicht gespeichert.'), tr('Verwerfen'))) return;
     leaveCheck = null;
     location.hash = target;
     return;
@@ -178,22 +181,22 @@ async function render() {
     if (id !== renderId) return;
     header(path);
     $('main').replaceChildren(h('div', { class: 'empty-state' }, icon('triangle-alert'), h('p', {}, e.message),
-      btn('Erneut versuchen', render), h('a', { href: '#' }, 'Zur Übersicht')));
+      btn(tr('Erneut versuchen'), render), h('a', { href: '#' }, tr('Zur Übersicht'))));
   }
 }
 function header(path) {
   const link = (hash, ic, label, active) => h('a', { href: '#' + hash, class: active ? 'active' : '', 'aria-label': label,
     'aria-current': active ? 'page' : null }, icon(ic), h('span', {}, label));
   $('header').replaceChildren(
-    h('a', { href: '#', 'aria-label': 'Übersicht' }, h('img', { src: 'static/logo.png', alt: '', class: 'logo' })),
+    h('a', { href: '#', 'aria-label': tr('Übersicht') }, h('img', { src: 'static/logo.png', alt: '', class: 'logo' })),
     h('nav', {},
-      link('', 'layout-grid', 'Sammlungen', !path || /^(k|neu|anpassen)/.test(path)),
-      link('assistent', 'message-circle', 'Assistent', path.startsWith('assistent')),
-      link('verlauf', 'history', 'Verlauf', path === 'verlauf'),
-      link('statistik', 'chart-column', 'Statistik', path.startsWith('statistik')),
-      link('einstellungen', 'settings', 'Einstellungen', path === 'einstellungen')));
+      link('', 'layout-grid', tr('Sammlungen'), !path || /^(k|neu|anpassen)/.test(path)),
+      link('assistent', 'message-circle', tr('Assistent'), path.startsWith('assistent')),
+      link('verlauf', 'history', tr('Verlauf'), path === 'verlauf'),
+      link('statistik', 'chart-column', tr('Statistik'), path.startsWith('statistik')),
+      link('einstellungen', 'settings', tr('Einstellungen'), path === 'einstellungen')));
 }
-const missing = () => { throw new Error('Diese Kategorie gibt es nicht (mehr).'); };
+const missing = () => { throw new Error(tr('Diese Kategorie gibt es nicht (mehr).')); };
 
 // ── Overview ────────────────────────────────────────────────────────────────
 function pageHome() {
@@ -205,7 +208,7 @@ function pageHome() {
   function draw() {
     tiles.replaceChildren(...S.categories.map((c, i) => {
       const content = [catIcon(c), h('strong', {}, c.name),
-        h('span', { class: 'sub' }, units(c, c.quantity) + ' · ' + c.item_count + (c.item_count === 1 ? ' Eintrag' : ' Einträge')),
+        h('span', { class: 'sub' }, units(c, c.quantity) + ' · ' + c.item_count + (c.item_count === 1 ? tr(' Eintrag') : tr(' Einträge'))),
         h('span', { class: 'badges' }, Object.keys(STATUS).filter(s => c.alerts[s]).map(s =>
           h('span', { class: 'chip ' + s }, c.alerts[s] + ' ' + STATUS[s].toLowerCase())))];
       if (!sorting) return h('a', { class: 'tile', style: { '--cat': c.color }, href: '#k/' + c.id }, content);
@@ -215,31 +218,31 @@ function pageHome() {
         await api('categories/order', 'POST', { ids: S.categories.map(x => x.id) });
       });
       return h('div', { class: 'tile', style: { '--cat': c.color } }, content, h('span', { class: 'move' },
-        iconBtn('arrow-up', c.name + ' nach vorne', move(-1), '', { disabled: i === 0 }),
-        iconBtn('arrow-down', c.name + ' nach hinten', move(1), '', { disabled: i === S.categories.length - 1 })));
+        iconBtn('arrow-up', tr('{name} nach vorne', { name: c.name }), move(-1), '', { disabled: i === 0 }),
+        iconBtn('arrow-down', tr('{name} nach hinten', { name: c.name }), move(1), '', { disabled: i === S.categories.length - 1 })));
     }), h('a', { class: 'tile add', href: '#neu' }, h('span', { class: 'cat-icon' }, icon('plus')),
-      h('strong', {}, 'Kategorie hinzufügen'), h('span', { class: 'sub' }, 'Aus Vorlage oder ganz eigene')));
+      h('strong', {}, tr('Kategorie hinzufügen')), h('span', { class: 'sub' }, tr('Aus Vorlage oder ganz eigene'))));
   }
   draw();
   const total = S.categories.reduce((n, c) => n + c.alerts.expired + c.alerts.soon + c.alerts.low, 0);
   if (total) alerts.append(h('a', { class: 'btn wrap', href: '#hinweise' }, icon('triangle-alert'),
-    total + (total === 1 ? ' Hinweis' : ' Hinweise') + ': abgelaufen, bald fällig oder nachkaufen'));
+    total + (total === 1 ? tr(' Hinweis') : tr(' Hinweise')) + tr(': abgelaufen, bald fällig oder nachkaufen')));
 
-  const search = h('input', { type: 'search', class: 'search', placeholder: 'In allen Sammlungen suchen', 'aria-label': 'In allen Sammlungen suchen',
+  const search = h('input', { type: 'search', class: 'search', placeholder: tr('In allen Sammlungen suchen'), 'aria-label': tr('In allen Sammlungen suchen'),
     oninput: () => { clearTimeout(timer); timer = setTimeout(guard(run), 200); } });
   async function run() {
     const q = search.value.trim(), id = ++searchId;
     if (!q) { results.hidden = true; tiles.hidden = alerts.hidden = false; return; }
     const found = await api('search?q=' + encodeURIComponent(q));
     if (id !== searchId) return;
-    results.replaceChildren(found.items.length ? itemList(found.items) : h('div', { class: 'empty-state' }, icon('search'), h('p', {}, 'Nichts gefunden')),
-      found.total > found.items.length ? h('p', { class: 'sub' }, `${found.items.length} von ${found.total} Treffern`) : '');
+    results.replaceChildren(found.items.length ? itemList(found.items) : h('div', { class: 'empty-state' }, icon('search'), h('p', {}, tr('Nichts gefunden'))),
+      found.total > found.items.length ? h('p', { class: 'sub' }, tr('{n} von {total} Treffern', { n: found.items.length, total: found.total })) : '');
     results.hidden = false; tiles.hidden = alerts.hidden = true;
   }
-  const sortBtn = S.categories.length > 1 && btn('Sortieren', () => {
-    sorting = !sorting; sortBtn.lastChild.textContent = sorting ? 'Fertig' : 'Sortieren'; draw();
+  const sortBtn = S.categories.length > 1 && btn(tr('Sortieren'), () => {
+    sorting = !sorting; sortBtn.lastChild.textContent = sorting ? tr('Fertig') : tr('Sortieren'); draw();
   });
-  return { nodes: [h('div', { class: 'bar' }, h('h1', {}, 'Meine Sammlungen'), S.categories.length ? search : null, sortBtn), alerts, results, tiles] };
+  return { nodes: [h('div', { class: 'bar' }, h('h1', {}, tr('Meine Sammlungen')), S.categories.length ? search : null, sortBtn), alerts, results, tiles] };
 }
 /** Compact list of items from different categories. */
 function itemList(items) {
@@ -250,12 +253,12 @@ function itemList(items) {
 }
 async function pageAlerts() {
   const { items } = await api('alerts');
-  const nodes = [h('div', { class: 'bar' }, h('h1', {}, 'Hinweise'))];
+  const nodes = [h('div', { class: 'bar' }, h('h1', {}, tr('Hinweise')))];
   for (const [s, label] of Object.entries(STATUS)) {
     const hit = items.filter(i => i.status.includes(s));
     if (hit.length) nodes.push(h('h2', {}, `${label} (${hit.length})`), itemList(hit));
   }
-  if (nodes.length === 1) nodes.push(h('div', { class: 'empty-state' }, icon('check'), h('p', {}, 'Alles in Ordnung.')));
+  if (nodes.length === 1) nodes.push(h('div', { class: 'empty-state' }, icon('check'), h('p', {}, tr('Alles in Ordnung.'))));
   return { nodes, narrow: true };
 }
 
@@ -273,9 +276,9 @@ function itemCard(cat, item, { compact } = {}) {
         fields.map(f => chip(cat, item, f)))),
     h('span', { class: 'badge-top' }, units(cat, item.quantity)),
     compact ? null : h('div', { class: 'stepper' },
-      iconBtn('minus', item.name + ': eins weniger', step(-1), '', { disabled: item.quantity === 0 }),
+      iconBtn('minus', tr('{name}: eins weniger', { name: item.name }), step(-1), '', { disabled: item.quantity === 0 }),
       h('span', { class: 'count' }, num(item.quantity)),
-      iconBtn('plus', item.name + ': eins mehr', step(1))));
+      iconBtn('plus', tr('{name}: eins mehr', { name: item.name }), step(1))));
 }
 async function changeQuantity(item, delta) {
   const res = await api(`items/${item.id}/quantity`, 'POST', { delta });
@@ -285,7 +288,7 @@ async function changeQuantity(item, delta) {
 async function removeItem(item) {
   await api('items/' + item.id, 'DELETE');
   await render();
-  toast(`«${item.name}» gelöscht`, { undo: async () => { await api(`items/${item.id}/restore`, 'POST', {}); await render(); } });
+  toast(tr('«{name}» gelöscht', { name: item.name }), { undo: async () => { await api(`items/${item.id}/restore`, 'POST', {}); await render(); } });
 }
 
 const filterMemory = {};
@@ -302,7 +305,7 @@ async function pageCategory(id) {
 
   const filterable = fields.filter(f => f.filter && !['textarea', 'url'].includes(f.type)).map(f => {
     const values = new Set(items.flatMap(i => i.data[f.key] ?? []));
-    let options = [...values].sort((a, b) => typeof a === 'number' ? a - b : String(a).localeCompare(String(b), 'de'));
+    let options = [...values].sort((a, b) => typeof a === 'number' ? a - b : String(a).localeCompare(String(b), LANG));
     if (f.type === 'select') options = [...f.options.filter(o => values.has(o)), ...options.filter(o => !f.options.includes(o))];
     if (f.type === 'bool') options = values.size ? [true, false] : [];
     return { f, options };
@@ -329,8 +332,8 @@ async function pageCategory(id) {
     return [...list].sort((a, b) => {
       const x = valueOf(a, sortKey), y = valueOf(b, sortKey);
       if (x === undefined || y === undefined) return (x === undefined) - (y === undefined);
-      const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'de', { numeric: true });
-      return r * dir || a.name.localeCompare(b.name, 'de');
+      const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), LANG, { numeric: true });
+      return r * dir || a.name.localeCompare(b.name, LANG);
     });
   }
   function draw() {
@@ -341,8 +344,8 @@ async function pageCategory(id) {
     if (!shown.length) {
       area.className = '';
       area.replaceChildren(h('div', { class: 'empty-state' }, icon(items.length ? 'search' : cat.icon),
-        h('p', {}, items.length ? 'Kein Eintrag passt zu Suche und Filter.' : 'Noch nichts erfasst.'),
-        items.length ? btn('Filter zurücksetzen', () => { mem.q = ''; mem.values = {}; render(); }) : btn('Ersten Eintrag erfassen', () => editItem(cat, items), 'primary', 'plus')));
+        h('p', {}, items.length ? tr('Kein Eintrag passt zu Suche und Filter.') : tr('Noch nichts erfasst.')),
+        items.length ? btn(tr('Filter zurücksetzen'), () => { mem.q = ''; mem.values = {}; render(); }) : btn(tr('Ersten Eintrag erfassen'), () => editItem(cat, items), 'primary', 'plus')));
       return;
     }
     area.className = view === 'list' ? 'list' : view === 'cards' ? 'grid' : 'table-wrap';
@@ -352,7 +355,7 @@ async function pageCategory(id) {
     sortKey = key; sortDir = dir; store.set('sort-' + id, key + ':' + dir); sortSel.value = key + ':' + dir; draw();
   }
   function table(shown) {
-    const cols = [{ key: 'name', label: cat.name_label }, { key: 'quantity', label: 'Menge', num: true },
+    const cols = [{ key: 'name', label: cat.name_label }, { key: 'quantity', label: tr('Menge'), num: true },
       ...fields.filter(f => f.card && f.type !== 'textarea').map(f => ({ key: '.' + f.key, label: f.label, f, num: ['number', 'price', 'minstock'].includes(f.type) }))];
     return h('table', {}, h('thead', {}, h('tr', {}, cols.map(c => {
       const on = sortKey === c.key;
@@ -366,25 +369,25 @@ async function pageCategory(id) {
     })))));
   }
 
-  const search = h('input', { type: 'search', class: 'search', placeholder: 'Suchen', 'aria-label': 'Suchen', value: mem.q,
+  const search = h('input', { type: 'search', class: 'search', placeholder: tr('Suchen'), 'aria-label': tr('Suchen'), value: mem.q,
     oninput: () => { mem.q = search.value; draw(); } });
   const select = (key, label, options) => h('div', { class: 'field' }, h('label', { for: 'flt-' + key }, label),
     h('select', { id: 'flt-' + key, onchange: ev => { mem.values[key] = ev.target.value; draw(); } },
-      h('option', { value: '' }, 'Alle'), options.map(([v, l]) => h('option', { value: v, selected: mem.values[key] === String(v) }, l))));
+      h('option', { value: '' }, tr('Alle')), options.map(([v, l]) => h('option', { value: v, selected: mem.values[key] === String(v) }, l))));
   const panel = h('div', { class: 'filters', hidden: !mem.open },
-    select('stock', 'Bestand', [['in', 'Vorhanden'], ['out', 'Aufgebraucht']]),
-    fields.some(f => ['expiry', 'expiry_year', 'minstock'].includes(f.type)) ? select('status', 'Hinweis', Object.entries(STATUS)) : null,
-    filterable.map(({ f, options }) => select(f.key, f.label, options.map(o => [String(o), o === true ? 'Ja' : o === false ? 'Nein' : f.type === 'rating' ? '★'.repeat(o) : text(f, o)]))));
-  const filterBtn = iconBtn('list-filter', 'Filter', () => { mem.open = panel.hidden; panel.hidden = !panel.hidden; }, 'bordered');
+    select('stock', tr('Bestand'), [['in', tr('Vorhanden')], ['out', tr('Aufgebraucht')]]),
+    fields.some(f => ['expiry', 'expiry_year', 'minstock'].includes(f.type)) ? select('status', tr('Hinweis'), Object.entries(STATUS)) : null,
+    filterable.map(({ f, options }) => select(f.key, f.label, options.map(o => [String(o), o === true ? tr('Ja') : o === false ? tr('Nein') : f.type === 'rating' ? '★'.repeat(o) : text(f, o)]))));
+  const filterBtn = iconBtn('list-filter', tr('Filter'), () => { mem.open = panel.hidden; panel.hidden = !panel.hidden; }, 'bordered');
   const sortable = fields.filter(f => !['textarea', 'tags', 'url', 'bool'].includes(f.type));
-  const sortOptions = [['name:1', cat.name_label + ' A–Z'], ['name:-1', cat.name_label + ' Z–A'], ['added:-1', 'Zuletzt erfasst'], ['added:1', 'Zuerst erfasst'],
-    ['quantity:-1', 'Menge ↓'], ['quantity:1', 'Menge ↑'], ...sortable.flatMap(f => [[`.${f.key}:1`, f.label + ' ↑'], [`.${f.key}:-1`, f.label + ' ↓']])];
+  const sortOptions = [['name:1', cat.name_label + ' A–Z'], ['name:-1', cat.name_label + ' Z–A'], ['added:-1', tr('Zuletzt erfasst')], ['added:1', tr('Zuerst erfasst')],
+    ['quantity:-1', tr('Menge ↓')], ['quantity:1', tr('Menge ↑')], ...sortable.flatMap(f => [[`.${f.key}:1`, f.label + ' ↑'], [`.${f.key}:-1`, f.label + ' ↓']])];
   if (!sortOptions.some(o => o[0] === sortKey + ':' + sortDir)) [sortKey, sortDir] = ['name', '1'];
-  const sortSel = h('select', { 'aria-label': 'Sortierung', style: { width: 'auto', 'max-width': '190px' },
+  const sortSel = h('select', { 'aria-label': tr('Sortierung'), style: { width: 'auto', 'max-width': '190px' },
     onchange: () => { const at = sortSel.value.lastIndexOf(':'); setSort(sortSel.value.slice(0, at), sortSel.value.slice(at + 1)); } },
     sortOptions.map(([v, l]) => h('option', { value: v }, l)));
   sortSel.value = sortKey + ':' + sortDir;
-  const views = h('div', { class: 'segment' }, [['cards', 'layout-grid', 'Karten'], ['list', 'list', 'Liste'], ['table', 'table', 'Tabelle']].map(([v, ic, l]) =>
+  const views = h('div', { class: 'segment' }, [['cards', 'layout-grid', tr('Karten')], ['list', 'list', tr('Liste')], ['table', 'table', tr('Tabelle')]].map(([v, ic, l]) =>
     iconBtn(ic, l, ev => {
       view = v; store.set('view-' + id, v);
       views.querySelectorAll('button').forEach(b => { b.classList.toggle('on', b === ev.currentTarget); b.setAttribute('aria-pressed', b === ev.currentTarget); });
@@ -393,10 +396,10 @@ async function pageCategory(id) {
   draw();
   return { nodes: [
     h('div', { class: 'bar' }, h('h1', {}, catIcon(cat, true), cat.name, count),
-      S.ai ? h('a', { class: 'btn', href: '#assistent/' + cat.id }, icon('message-circle'), 'Assistent') : null,
-      h('a', { class: 'btn', href: '#anpassen/' + cat.id }, icon('pencil'), 'Kategorie anpassen')),
+      S.ai ? h('a', { class: 'btn', href: '#assistent/' + cat.id }, icon('message-circle'), tr('Assistent')) : null,
+      h('a', { class: 'btn', href: '#anpassen/' + cat.id }, icon('pencil'), tr('Kategorie anpassen'))),
     items.length ? h('div', { class: 'bar' }, search, filterBtn, sortSel, views) : null, panel, area,
-    h('button', { type: 'button', class: 'fab', 'aria-label': 'Eintrag hinzufügen', title: 'Eintrag hinzufügen', onclick: () => editItem(cat, items) }, icon('plus'))] };
+    h('button', { type: 'button', class: 'fab', 'aria-label': tr('Eintrag hinzufügen'), title: tr('Eintrag hinzufügen'), onclick: () => editItem(cat, items) }, icon('plus'))] };
 }
 
 function viewItem(cat, item) {
@@ -405,21 +408,21 @@ function viewItem(cat, item) {
   const count = h('span', { class: 'count' });
   const show = () => { count.textContent = units(cat, item.quantity); minus.disabled = item.quantity === 0; };
   const step = by => guard(async () => { await changeQuantity(item, by); changed = true; show(); });
-  const minus = iconBtn('minus', 'Eins weniger', step(-1));
+  const minus = iconBtn('minus', tr('Eins weniger'), step(-1));
   show();
   const rows = visible(cat).filter(f => item.data[f.key] !== undefined);
   d.content.append(...[
-    item.image && h('a', { href: photoUrl(item.image), target: '_blank', rel: 'noopener' }, h('img', { class: 'view-photo', src: photoUrl(item.image), alt: 'Foto: ' + item.name })),
+    item.image && h('a', { href: photoUrl(item.image), target: '_blank', rel: 'noopener' }, h('img', { class: 'view-photo', src: photoUrl(item.image), alt: tr('Foto: ') + item.name })),
     item.status.length > 0 && h('div', {}, item.status.map(s => h('span', { class: 'chip tag ' + s }, STATUS[s]))),
-    h('div', { class: 'stepper', style: { border: '1px solid var(--border)', 'border-radius': '8px' } }, minus, count, iconBtn('plus', 'Eins mehr', step(1))),
-    h('dl', {}, rows.map(f => [h('dt', {}, f.label), h('dd', {}, rich(f, item.data[f.key]))]), h('dt', {}, 'Erfasst am'), h('dd', {}, day(item.added))),
+    h('div', { class: 'stepper', style: { border: '1px solid var(--border)', 'border-radius': '8px' } }, minus, count, iconBtn('plus', tr('Eins mehr'), step(1))),
+    h('dl', {}, rows.map(f => [h('dt', {}, f.label), h('dd', {}, rich(f, item.data[f.key]))]), h('dt', {}, tr('Erfasst am')), h('dd', {}, day(item.added))),
   ].filter(Boolean));
   const edit = copy => guard(async () => {
     const { items } = await api(`categories/${cat.id}/items`);
     changed = false; d.close(); editItem(cat, items, item, copy);
   });
-  d.foot.append(btn('Löschen', guard(async () => { changed = false; d.close(); await removeItem(item); }), '', 'trash-2'),
-    btn('Duplizieren', edit(true), '', 'copy'), btn('Bearbeiten', edit(false), 'primary', 'pencil'));
+  d.foot.append(btn(tr('Löschen'), guard(async () => { changed = false; d.close(); await removeItem(item); }), '', 'trash-2'),
+    btn(tr('Duplizieren'), edit(true), '', 'copy'), btn(tr('Bearbeiten'), edit(false), 'primary', 'pencil'));
 }
 
 // ── Item form ───────────────────────────────────────────────────────────────
@@ -444,7 +447,7 @@ function fieldInput(f, value, items) {
   if (f.type === 'rating') {
     let current = value || 0;
     const row = h('div', { class: 'star-input', role: 'group', 'aria-label': f.label });
-    const draw = () => row.replaceChildren(...[1, 2, 3, 4, 5].map(n => h('button', { type: 'button', 'aria-label': n + ' Sterne', 'aria-pressed': String(n === current),
+    const draw = () => row.replaceChildren(...[1, 2, 3, 4, 5].map(n => h('button', { type: 'button', 'aria-label': tr('{n} Sterne', { n }), 'aria-pressed': String(n === current),
       onclick: () => { current = current === n ? 0 : n; draw(); row.children[n - 1].focus(); row.dispatchEvent(new Event('input', { bubbles: true })); } }, icon(n <= current ? 'star-filled' : 'star'))));
     draw();
     return { node: h('div', { class: 'field' }, h('span', { class: 'label' }, f.label), row), get: () => current || null, set: v => { current = v || 0; draw(); }, focus: () => row.firstChild.focus() };
@@ -458,11 +461,11 @@ function fieldInput(f, value, items) {
       input.value = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     } }, label);
-    return simple(input, h('div', { class: 'quick' }, f.type === 'date' ? quick('Heute', 0)
-      : [quick('+1 Monat', 1), quick('+3', 3), quick('+6', 6), quick('+1 Jahr', 12), quick('+2', 24)]));
+    return simple(input, h('div', { class: 'quick' }, f.type === 'date' ? quick(tr('Heute'), 0)
+      : [quick(tr('+1 Monat'), 1), quick('+3', 3), quick('+6', 6), quick(tr('+1 Jahr'), 12), quick('+2', 24)]));
   }
   if (f.type === 'tags') {
-    const s = simple(h('input', { id, value: (value || []).join(', '), placeholder: 'Mit Komma trennen', autocomplete: 'off' }));
+    const s = simple(h('input', { id, value: (value || []).join(', '), placeholder: tr('Mit Komma trennen'), autocomplete: 'off' }));
     const input = s.node.querySelector('input');
     const known = {};
     items.forEach(i => (i.data[f.key] || []).forEach(t => { known[t] = (known[t] || 0) + 1; }));
@@ -487,22 +490,22 @@ function fieldInput(f, value, items) {
 function editItem(cat, items, item, copy) {
   let image = item ? item.image : null, dirty = false;
   const isNew = !item || copy;
-  const d = openDialog(copy ? 'Duplizieren' : item ? 'Bearbeiten' : 'Neuer Eintrag: ' + cat.name, {
-    canClose: () => !dirty || ask('Änderungen verwerfen?', 'Der Eintrag wurde noch nicht gespeichert.', 'Verwerfen') });
+  const d = openDialog(copy ? tr('Duplizieren') : item ? tr('Bearbeiten') : tr('Neuer Eintrag: ') + cat.name, {
+    canClose: () => !dirty || ask(tr('Änderungen verwerfen?'), tr('Der Eintrag wurde noch nicht gespeichert.'), tr('Verwerfen')) });
   const name = h('input', { id: 'item-name', value: item ? item.name : '', required: true, autocomplete: 'off', maxlength: 300 });
   const quantity = h('input', { id: 'item-qty', type: 'number', min: 0, step: 1, inputmode: 'numeric', value: item ? item.quantity : 1 });
   const fields = visible(cat);
   const inputs = fields.map(f => ({ f, ...fieldInput(f, item ? item.data[f.key] : undefined, items) }));
   const preview = h('div', { class: 'preview' });
   const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: guard(upload) });
-  const pick = btn('Foto', () => file.click(), '', 'camera');
-  const drop = btn('Entfernen', () => { image = null; dirty = true; showPhoto(); }, '', 'x');
-  const recognise = btn('Mit KI ausfüllen', busy(analyse), '', 'sparkles');
-  const save = btn('Speichern', busy(submit), 'primary', 'check');
+  const pick = btn(tr('Foto'), () => file.click(), '', 'camera');
+  const drop = btn(tr('Entfernen'), () => { image = null; dirty = true; showPhoto(); }, '', 'x');
+  const recognise = btn(tr('Mit KI ausfüllen'), busy(analyse), '', 'sparkles');
+  const save = btn(tr('Speichern'), busy(submit), 'primary', 'check');
   const error = h('p', { class: 'error-text', role: 'alert', hidden: true });
 
   function showPhoto() {
-    preview.replaceChildren(image ? h('img', { src: photoUrl(image), alt: 'Vorschau' }) : icon(cat.icon));
+    preview.replaceChildren(image ? h('img', { src: photoUrl(image), alt: tr('Vorschau') }) : icon(cat.icon));
     drop.hidden = !image; recognise.hidden = !S.ai;
   }
   async function upload() {
@@ -516,11 +519,11 @@ function editItem(cat, items, item, copy) {
     finally { pick.disabled = save.disabled = false; showPhoto(); }
   }
   async function analyse() {
-    if (!image && !name.value.trim()) return toast('Zuerst ein Foto oder einen Namen erfassen', { error: true });
+    if (!image && !name.value.trim()) return toast(tr('Zuerst ein Foto oder einen Namen erfassen'), { error: true });
     const known = {};
     inputs.forEach(i => { known[i.f.key] = i.get(); });
     const label = recognise.lastChild;
-    label.textContent = 'Wird erkannt …';
+    label.textContent = tr('Wird erkannt …');
     try {
       const res = await api(`categories/${cat.id}/analyze`, 'POST', { image, name: name.value, data: known });
       let filled = 0;
@@ -531,8 +534,8 @@ function editItem(cat, items, item, copy) {
         if (res.data[i.f.key] !== undefined && (now === '' || now === null || now === false)) { i.set(res.data[i.f.key]); filled++; }
       });
       if (filled) dirty = true;
-      toast(filled ? `${filled} ${filled === 1 ? 'Feld' : 'Felder'} ausgefüllt, bitte prüfen` : 'Nichts Neues erkannt');
-    } finally { label.textContent = 'Mit KI ausfüllen'; }
+      toast(filled ? tr('{n} ausgefüllt, bitte prüfen', { n: filled + ' ' + (filled === 1 ? tr('Feld') : tr('Felder')) }) : tr('Nichts Neues erkannt'));
+    } finally { label.textContent = tr('Mit KI ausfüllen'); }
   }
   async function submit() {
     error.hidden = true;
@@ -551,20 +554,20 @@ function editItem(cat, items, item, copy) {
     }
     d.close();
     await render();
-    toast('Gespeichert');
+    toast(tr('Gespeichert'));
   }
   const form = h('form', { class: 'form-grid', onsubmit: ev => { ev.preventDefault(); if (!save.disabled) save.click(); } },
     h('div', { class: 'field wide' }, h('label', { for: 'item-name' }, cat.name_label + ' *'), name),
-    h('div', { class: 'field' }, h('label', { for: 'item-qty' }, `Menge (${cat.unit_many})`), quantity),
+    h('div', { class: 'field' }, h('label', { for: 'item-qty' }, tr('Menge ({unit})', { unit: cat.unit_many })), quantity),
     inputs.map(i => i.node), h('button', { type: 'submit', hidden: true }));
   d.content.append(h('div', { class: 'photo-edit' }, preview, h('div', { class: 'actions' }, pick, recognise, drop, file)), form, error,
-    h('p', { class: 'sub' }, 'Fehlt ein Feld? ', h('a', { href: '#anpassen/' + cat.id, onclick: async ev => {
+    h('p', { class: 'sub' }, tr('Fehlt ein Feld? '), h('a', { href: '#anpassen/' + cat.id, onclick: async ev => {
       if (!dirty) return;
       ev.preventDefault();
-      if (await ask('Änderungen verwerfen?', 'Der Eintrag wurde noch nicht gespeichert.', 'Verwerfen')) { d.close(); go('anpassen/' + cat.id); }
-    } }, 'Felder dieser Kategorie anpassen')));
+      if (await ask(tr('Änderungen verwerfen?'), tr('Der Eintrag wurde noch nicht gespeichert.'), tr('Verwerfen'))) { d.close(); go('anpassen/' + cat.id); }
+    } }, tr('Felder dieser Kategorie anpassen'))));
   d.content.addEventListener('input', () => { dirty = true; });
-  d.foot.append(btn('Abbrechen', () => d.head.querySelector('button').click()), save);
+  d.foot.append(btn(tr('Abbrechen'), () => d.head.querySelector('button').click()), save);
   showPhoto();
   if (isNew && matchMedia('(hover: hover)').matches) name.focus();
 }
@@ -573,39 +576,39 @@ function editItem(cat, items, item, copy) {
 function pageTemplates() {
   const list = h('div', {});
   const used = new Set(S.categories.map(c => c.name));
-  const search = h('input', { type: 'search', class: 'search', placeholder: 'Vorlage suchen', 'aria-label': 'Vorlage suchen', oninput: draw });
+  const search = h('input', { type: 'search', class: 'search', placeholder: tr('Vorlage suchen'), 'aria-label': tr('Vorlage suchen'), oninput: draw });
   function draw() {
     const q = search.value.trim().toLowerCase();
     const hit = S.templates.filter(t => (t.name + ' ' + t.group).toLowerCase().includes(q));
-    const own = h('a', { class: 'tile add', href: '#neu/eigene' }, h('span', { class: 'cat-icon' }, icon('plus')), h('strong', {}, 'Eigene Kategorie'),
-      h('span', { class: 'sub' }, 'Leer starten und alle Felder selbst festlegen'));
+    const own = h('a', { class: 'tile add', href: '#neu/eigene' }, h('span', { class: 'cat-icon' }, icon('plus')), h('strong', {}, tr('Eigene Kategorie')),
+      h('span', { class: 'sub' }, tr('Leer starten und alle Felder selbst festlegen')));
     list.replaceChildren(h('div', { class: 'tiles' }, own), ...[...new Set(hit.map(t => t.group))].flatMap(group => [h('p', { class: 'section-title' }, group),
-      h('div', { class: 'tiles' }, hit.filter(t => t.group === group).map(t => h('a', { class: 'tile' + (used.has(t.name) ? ' off' : ''), style: { '--cat': t.color }, href: '#neu/' + t.id },
+      h('div', { class: 'tiles' }, hit.filter(t => t.group === group).map(t => h('a', { class: 'tile' + (t.names.some(n => used.has(n)) ? ' off' : ''), style: { '--cat': t.color }, href: '#neu/' + t.id },
         catIcon(t), h('strong', {}, t.name),
-        h('span', { class: 'sub' }, used.has(t.name) ? 'Bereits vorhanden' : t.description || t.fields.slice(0, 4).map(f => f.label).join(', ') + ' …'))))]));
+        h('span', { class: 'sub' }, t.names.some(n => used.has(n)) ? tr('Bereits vorhanden') : t.description || t.fields.slice(0, 4).map(f => f.label).join(', ') + ' …'))))]));
   }
   draw();
-  return { nodes: [h('div', { class: 'bar' }, h('h1', {}, 'Kategorie hinzufügen'), search),
-    h('p', { class: 'sub', style: { 'margin-bottom': '1rem' } }, 'Jede Vorlage ist nur ein Startpunkt: Felder kannst du vor dem Speichern und später jederzeit ändern.'), list] };
+  return { nodes: [h('div', { class: 'bar' }, h('h1', {}, tr('Kategorie hinzufügen')), search),
+    h('p', { class: 'sub', style: { 'margin-bottom': '1rem' } }, tr('Jede Vorlage ist nur ein Startpunkt: Felder kannst du vor dem Speichern und später jederzeit ändern.')), list] };
 }
 
 // ── Category editor ─────────────────────────────────────────────────────────
 function pageEditor(id, templateId, part) {
   const old = id ? catById(id) || missing() : null;
-  const blank = { name: '', icon: 'package', color: '#3f7fbf', unit_one: 'Stück', unit_many: 'Stück', name_label: 'Name', warn_days: 30, scan_prompt: '', chat_prompt: '',
-    fields: [{ key: 'notes', label: 'Notizen', type: 'textarea', options: [], unit: '', card: true, filter: false, hidden: false, chat: true }] };
+  const blank = { name: '', icon: 'package', color: '#3f7fbf', unit_one: tr('Stück'), unit_many: LANG === 'de' ? tr('Stück') : tr('Stück (Mehrzahl)'), name_label: tr('Name'), warn_days: 30, scan_prompt: '', chat_prompt: '',
+    fields: [{ key: 'notes', label: tr('Notizen'), type: 'textarea', options: [], unit: '', card: true, filter: false, hidden: false, chat: true }] };
   const source = old || (templateId === 'eigene' ? blank : S.templates.find(t => t.id === templateId)) || missing();
   const c = structuredClone(source);
   const touch = () => { leaveCheck = true; };
 
   const input = (key, label, attrs = {}) => h('div', { class: 'field' }, h('label', { for: 'c-' + key }, label),
     h('input', { id: 'c-' + key, value: c[key], autocomplete: 'off', ...attrs, oninput: ev => { c[key] = attrs.type === 'number' ? ev.target.valueAsNumber : ev.target.value; } }));
-  const icons = h('div', { class: 'icon-grid', style: { '--cat': c.color } }, S.icons.map(name => h('button', { type: 'button', title: name, 'aria-label': 'Symbol ' + name,
+  const icons = h('div', { class: 'icon-grid', style: { '--cat': c.color } }, S.icons.map(name => h('button', { type: 'button', title: name, 'aria-label': tr('Symbol ') + name,
     'aria-pressed': String(name === c.icon), onclick: ev => {
       c.icon = name; touch();
       icons.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === ev.currentTarget)));
     } }, icon(name))));
-  const color = h('div', { class: 'field' }, h('label', { for: 'c-color' }, 'Farbe'), h('input', { type: 'color', id: 'c-color', value: c.color,
+  const color = h('div', { class: 'field' }, h('label', { for: 'c-color' }, tr('Farbe')), h('input', { type: 'color', id: 'c-color', value: c.color,
     oninput: ev => { c.color = ev.target.value; icons.style.setProperty('--cat', c.color); } }));
 
   const rows = h('div', {});
@@ -619,97 +622,97 @@ function pageEditor(id, templateId, part) {
         (b[by < 0 ? 0 : 1].disabled ? b[by < 0 ? 1 : 0] : b[by < 0 ? 0 : 1]).focus();
       };
       const toggle = (key, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f[key], onchange: ev => { f[key] = ev.target.checked; } }), label);
-      const label = h('input', { class: 'f-label', value: f.label, placeholder: 'Feldname', 'aria-label': 'Feldname', maxlength: 100, oninput: ev => { f.label = ev.target.value; } });
+      const label = h('input', { class: 'f-label', value: f.label, placeholder: tr('Feldname'), 'aria-label': tr('Feldname'), maxlength: 100, oninput: ev => { f.label = ev.target.value; } });
       if (focus === i) setTimeout(() => label.focus());
       const more = open.has(f) && h('div', { class: 'field-more' },
-        f.type === 'select' && h('div', { class: 'field wide' }, h('label', {}, 'Auswahlwerte (einer pro Zeile)',
+        f.type === 'select' && h('div', { class: 'field wide' }, h('label', {}, tr('Auswahlwerte (einer pro Zeile)'),
           h('textarea', { rows: Math.min(Math.max(f.options.length + 1, 4), 12), value: f.options.join('\n'),
             oninput: ev => { f.options = ev.target.value.split('\n').map(x => x.trim()).filter(Boolean); } }))),
-        ['number', 'text', 'select', 'year'].includes(f.type) && h('div', { class: 'field wide' }, h('label', {}, 'Einheit (optional, z. B. g, cm, Min.)',
+        ['number', 'text', 'select', 'year'].includes(f.type) && h('div', { class: 'field wide' }, h('label', {}, tr('Einheit (optional, z. B. g, cm, Min.)'),
           h('input', { value: f.unit, maxlength: 20, oninput: ev => { f.unit = ev.target.value; } }))),
-        toggle('card', 'Auf der Karte und in der Tabelle zeigen'),
-        !['textarea', 'url'].includes(f.type) && toggle('filter', 'Als Filter anbieten'),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.chat !== false, onchange: ev => { f.chat = ev.target.checked; } }), 'Dem Assistenten mitgeben'));
+        toggle('card', tr('Auf der Karte und in der Tabelle zeigen')),
+        !['textarea', 'url'].includes(f.type) && toggle('filter', tr('Als Filter anbieten')),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.chat !== false, onchange: ev => { f.chat = ev.target.checked; } }), tr('Dem Assistenten mitgeben')));
       return h('div', { class: 'field-row' + (f.hidden ? ' is-hidden' : '') },
         h('div', { class: 'field-main' },
-          h('span', { class: 'arrows' }, iconBtn('arrow-up', 'Nach oben', move(-1), '', { disabled: i === 0 }), iconBtn('arrow-down', 'Nach unten', move(1), '', { disabled: i === c.fields.length - 1 })),
+          h('span', { class: 'arrows' }, iconBtn('arrow-up', tr('Nach oben'), move(-1), '', { disabled: i === 0 }), iconBtn('arrow-down', tr('Nach unten'), move(1), '', { disabled: i === c.fields.length - 1 })),
           label,
-          h('select', { class: 'f-type', 'aria-label': 'Feldtyp', onchange: ev => { f.type = ev.target.value; if (f.type === 'select') open.add(f); touch(); drawFields(); } },
+          h('select', { class: 'f-type', 'aria-label': tr('Feldtyp'), onchange: ev => { f.type = ev.target.value; if (f.type === 'select') open.add(f); touch(); drawFields(); } },
             Object.entries(S.field_types).map(([v, l]) => h('option', { value: v, selected: v === f.type }, l))),
           h('span', { class: 'tools' },
-            iconBtn('settings', 'Optionen', () => { if (open.has(f)) open.delete(f); else open.add(f); drawFields(); }, open.has(f) ? 'on' : '', { 'aria-expanded': String(open.has(f)) }),
-            iconBtn(f.hidden ? 'eye-off' : 'eye', f.hidden ? 'Wieder einblenden' : 'Ausblenden (Werte bleiben erhalten)', redraw(() => { f.hidden = !f.hidden; })),
-            iconBtn('trash-2', 'Feld löschen', redraw(() => { c.fields.splice(i, 1); })))), more);
+            iconBtn('settings', tr('Optionen'), () => { if (open.has(f)) open.delete(f); else open.add(f); drawFields(); }, open.has(f) ? 'on' : '', { 'aria-expanded': String(open.has(f)) }),
+            iconBtn(f.hidden ? 'eye-off' : 'eye', f.hidden ? tr('Wieder einblenden') : tr('Ausblenden (Werte bleiben erhalten)'), redraw(() => { f.hidden = !f.hidden; })),
+            iconBtn('trash-2', tr('Feld löschen'), redraw(() => { c.fields.splice(i, 1); })))), more);
     }));
   }
   drawFields();
-  const addField = btn('Feld hinzufügen', () => {
+  const addField = btn(tr('Feld hinzufügen'), () => {
     const f = { key: '', label: '', type: 'text', options: [], unit: '', card: true, filter: false, hidden: false, chat: true };
     c.fields.push(f); open.add(f); touch(); drawFields(c.fields.length - 1);
   }, '', 'plus');
 
   // A template with the same name or the built-in text serves as suggestion.
-  const suggestion = key => (S.templates.find(t => t.name === c.name.trim()) || {})[key] || (key === 'chat_prompt' ? S.default_chat_prompt : '');
+  const suggestion = key => (S.templates.find(t => t.names.includes(c.name.trim())) || {})[key] || (key === 'chat_prompt' ? S.default_chat_prompt : '');
   const prompt = (key, label, hint, placeholder) => {
     const area = h('textarea', { id: 'c-' + key, rows: 9, maxlength: 8000, value: c[key] || '', placeholder, oninput: ev => { c[key] = ev.target.value; } });
     return h('div', { class: 'panel' }, h('label', { for: 'c-' + key }, h('strong', {}, label)), h('p', { class: 'sub', style: { margin: '.25rem 0 .75rem' } }, hint), area,
-      h('div', { class: 'bar', style: { margin: '.75rem 0 0' } }, btn('Vorschlag einsetzen', guard(async () => {
+      h('div', { class: 'bar', style: { margin: '.75rem 0 0' } }, btn(tr('Vorschlag einsetzen'), guard(async () => {
         const s = suggestion(key);
-        if (!s) return toast('Für diese Kategorie gibt es keinen Vorschlag');
-        if (area.value.trim() && area.value !== s && !await ask('Text ersetzen?', 'Dein bisheriger Text wird durch den Vorschlag ersetzt.', 'Ersetzen')) return;
+        if (!s) return toast(tr('Für diese Kategorie gibt es keinen Vorschlag'));
+        if (area.value.trim() && area.value !== s && !await ask(tr('Text ersetzen?'), tr('Dein bisheriger Text wird durch den Vorschlag ersetzt.'), tr('Ersetzen'))) return;
         area.value = c[key] = s; touch();
       }), '', 'sparkles')));
   };
-  const aiPart = h('div', { style: { 'scroll-margin-top': '70px' } }, h('h2', {}, 'KI-Anweisungen'),
-    prompt('scan_prompt', 'Beim Erfassen', 'Wird bei «Mit KI ausfüllen» mitgegeben. Nenne die Felder beim Namen und beschreibe, was hinein soll. Angaben wie Kaufpreis, Lagerort, Bewertung oder Kaufdatum füllt die KI nur aus, wenn du sie hier erwähnst.',
-      'z. B. «Set-Nummer: die 4- bis 6-stellige Zahl auf der Schachtel. Teile: Anzahl laut Schachtel, nicht raten.»'),
-    prompt('chat_prompt', 'Für den Assistenten', 'Bestimmt, wie der Assistent bei dieser Kategorie antwortet, und wird bei jeder Frage mitgegeben. Leer = Standard. Die Liste deiner Einträge erhält er automatisch.',
-      'z. B. «Du bist LEGO-Experte. Schlage nur Sets vor, die zu meinen Themenwelten passen.»'));
+  const aiPart = h('div', { style: { 'scroll-margin-top': '70px' } }, h('h2', {}, tr('KI-Anweisungen')),
+    prompt('scan_prompt', tr('Beim Erfassen'), tr('Wird bei «Mit KI ausfüllen» mitgegeben. Nenne die Felder beim Namen und beschreibe, was hinein soll. Angaben wie Kaufpreis, Lagerort, Bewertung oder Kaufdatum füllt die KI nur aus, wenn du sie hier erwähnst.'),
+      tr('z. B. «Set-Nummer: die 4- bis 6-stellige Zahl auf der Schachtel. Teile: Anzahl laut Schachtel, nicht raten.»')),
+    prompt('chat_prompt', tr('Für den Assistenten'), tr('Bestimmt, wie der Assistent bei dieser Kategorie antwortet, und wird bei jeder Frage mitgegeben. Leer = Standard. Die Liste deiner Einträge erhält er automatisch.'),
+      tr('z. B. «Du bist LEGO-Experte. Schlage nur Sets vor, die zu meinen Themenwelten passen.»')));
   if (part === 'ki') setTimeout(() => aiPart.scrollIntoView(), 80);
 
   const send = confirm => {
     const payload = { ...c, confirm };
     return old ? api('categories/' + old.id, 'PUT', payload) : api('categories', 'POST', payload);
   };
-  const save = btn(old ? 'Speichern' : 'Kategorie anlegen', busy(async () => {
+  const save = btn(old ? tr('Speichern') : tr('Kategorie anlegen'), busy(async () => {
     let res;
     try { res = await send(false); }
     catch (e) {
       if (e.status !== 409 || !e.info.losses) throw e;
-      const lines = e.info.losses.map(l => `«${l.label}»: ${l.count} ${l.count === 1 ? 'Wert' : 'Werte'} ` + (l.removed ? 'im gelöschten Feld' : 'passen nicht zum neuen Typ'));
-      if (!await ask('Werte gehen verloren', [...lines, 'Das lässt sich nicht rückgängig machen. Tipp: Ein ausgeblendetes Feld behält seine Werte.'], 'Trotzdem speichern')) return;
+      const lines = e.info.losses.map(l => tr('«{name}»', { name: l.label }) + `: ${l.count} ${l.count === 1 ? tr('Wert') : tr('Werte')} ` + (l.removed ? tr('im gelöschten Feld') : tr('passen nicht zum neuen Typ')));
+      if (!await ask(tr('Werte gehen verloren'), [...lines, tr('Das lässt sich nicht rückgängig machen. Tipp: Ein ausgeblendetes Feld behält seine Werte.')], tr('Trotzdem speichern'))) return;
       res = await send(true);
     }
     leaveCheck = null;
     go('k/' + res.category.id);
   }), 'primary', 'check');
-  const remove = old && btn('Kategorie löschen', guard(async () => {
+  const remove = old && btn(tr('Kategorie löschen'), guard(async () => {
     const n = old.item_count;
-    if (!await ask(`«${old.name}» löschen?`, n ? `Die Kategorie enthält ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}, die mitgelöscht werden.` : 'Die Kategorie ist leer.', 'Löschen')) return;
+    if (!await ask(tr('«{name}» löschen?', { name: old.name }), n ? tr('Die Kategorie enthält {n}, die mitgelöscht werden.', { n: n + (n === 1 ? tr(' Eintrag') : tr(' Einträge')) }) : tr('Die Kategorie ist leer.'), tr('Löschen'))) return;
     await api('categories/' + old.id, 'DELETE');
     leaveCheck = null; location.hash = '';
-    toast(`«${old.name}» gelöscht`, { undo: async () => { await api(`categories/${old.id}/restore`, 'POST', {}); await render(); } });
+    toast(tr('«{name}» gelöscht', { name: old.name }), { undo: async () => { await api(`categories/${old.id}/restore`, 'POST', {}); await render(); } });
   }), 'danger', 'trash-2');
 
   const page = h('div', { oninput: touch },
-    h('div', { class: 'bar' }, h('h1', {}, old ? 'Kategorie anpassen' : 'Neue Kategorie'), remove),
-    h('div', { class: 'panel' }, h('div', { class: 'form-grid' }, input('name', 'Name der Kategorie *', { maxlength: 100 }), color,
-      input('unit_one', 'Einheit, Einzahl (z. B. Packung)', { maxlength: 30 }), input('unit_many', 'Einheit, Mehrzahl (z. B. Packungen)', { maxlength: 30 }),
-      input('name_label', 'Bezeichnung des Namensfelds', { maxlength: 60 }), input('warn_days', 'Vor Ablauf warnen (Tage)', { type: 'number', min: 0, max: 3650 }),
-      h('div', { class: 'wide' }, h('span', { class: 'label' }, 'Symbol'), icons))),
-    h('h2', {}, 'Informationsfelder'),
-    h('p', { class: 'sub', style: { 'margin-bottom': '.75rem' } }, 'Name, Menge und Foto hat jeder Eintrag. Alles Weitere bestimmst du hier: umbenennen, Typ ändern, verschieben, ausblenden, löschen.'),
+    h('div', { class: 'bar' }, h('h1', {}, old ? tr('Kategorie anpassen') : tr('Neue Kategorie')), remove),
+    h('div', { class: 'panel' }, h('div', { class: 'form-grid' }, input('name', tr('Name der Kategorie *'), { maxlength: 100 }), color,
+      input('unit_one', tr('Einheit, Einzahl (z. B. Packung)'), { maxlength: 30 }), input('unit_many', tr('Einheit, Mehrzahl (z. B. Packungen)'), { maxlength: 30 }),
+      input('name_label', tr('Bezeichnung des Namensfelds'), { maxlength: 60 }), input('warn_days', tr('Vor Ablauf warnen (Tage)'), { type: 'number', min: 0, max: 3650 }),
+      h('div', { class: 'wide' }, h('span', { class: 'label' }, tr('Symbol')), icons))),
+    h('h2', {}, tr('Informationsfelder')),
+    h('p', { class: 'sub', style: { 'margin-bottom': '.75rem' } }, tr('Name, Menge und Foto hat jeder Eintrag. Alles Weitere bestimmst du hier: umbenennen, Typ ändern, verschieben, ausblenden, löschen.')),
     rows, addField, aiPart,
-    h('div', { class: 'sticky-foot' }, h('a', { class: 'btn', href: old ? '#k/' + old.id : '#neu' }, 'Abbrechen'), save));
+    h('div', { class: 'sticky-foot' }, h('a', { class: 'btn', href: old ? '#k/' + old.id : '#neu' }, tr('Abbrechen')), save));
   return { nodes: [page], narrow: true };
 }
 
 // ── Timeline ────────────────────────────────────────────────────────────────
-const ACTIONS = { added: ['plus', 'erfasst', '+'], restocked: ['arrow-up', 'aufgestockt', '+'], consumed: ['arrow-down', 'entnommen', '−'], removed: ['trash-2', 'gelöscht', '−'] };
+const ACTIONS = { added: ['plus', tr('erfasst'), '+'], restocked: ['arrow-up', tr('aufgestockt'), '+'], consumed: ['arrow-down', tr('entnommen'), '−'], removed: ['trash-2', tr('gelöscht'), '−'] };
 async function pageTimeline() {
   let category = '', last = null;
   const list = h('div', { class: 'panel' });
-  const more = btn('Ältere anzeigen', busy(() => load(false)));
+  const more = btn(tr('Ältere anzeigen'), busy(() => load(false)));
   async function load(reset) {
     if (reset) last = null;
     const res = await api('timeline?category=' + category + (last ? '&before=' + last : ''));
@@ -721,37 +724,37 @@ async function pageTimeline() {
         h('div', { class: 'sub' }, icon(ic), ` ${word} · ${day(e.timestamp)}, ${e.timestamp.slice(11, 16)}`)), h('span', { class: 'sub' }, sign + units(cat, e.quantity))));
       last = e.id;
     });
-    if (!list.children.length) list.append(h('p', { class: 'sub' }, 'Noch keine Einträge.'));
+    if (!list.children.length) list.append(h('p', { class: 'sub' }, tr('Noch keine Einträge.')));
     more.hidden = !res.more;
   }
   await load(true);
-  const pick = h('select', { 'aria-label': 'Kategorie', style: { width: 'auto' }, onchange: guard(() => { category = pick.value; return load(true); }) },
-    h('option', { value: '' }, 'Alle Kategorien'), S.categories.map(c => h('option', { value: c.id }, c.name)));
-  return { nodes: [h('div', { class: 'bar' }, h('h1', {}, 'Verlauf'), pick), list, more], narrow: true };
+  const pick = h('select', { 'aria-label': tr('Kategorie'), style: { width: 'auto' }, onchange: guard(() => { category = pick.value; return load(true); }) },
+    h('option', { value: '' }, tr('Alle Kategorien')), S.categories.map(c => h('option', { value: c.id }, c.name)));
+  return { nodes: [h('div', { class: 'bar' }, h('h1', {}, tr('Verlauf')), pick), list, more], narrow: true };
 }
 
 // ── Statistics ──────────────────────────────────────────────────────────────
 async function pageStats(id) {
-  if (!S.categories.length) return { nodes: [h('div', { class: 'empty-state' }, icon('chart-column'), h('p', {}, 'Lege zuerst eine Kategorie an.'), h('a', { class: 'btn primary', href: '#neu' }, 'Kategorie hinzufügen'))] };
+  if (!S.categories.length) return { nodes: [h('div', { class: 'empty-state' }, icon('chart-column'), h('p', {}, tr('Lege zuerst eine Kategorie an.')), h('a', { class: 'btn primary', href: '#neu' }, tr('Kategorie hinzufügen')))] };
   const cat = id ? catById(id) || missing() : S.categories.reduce((a, b) => b.item_count > a.item_count ? b : a);
   const s = await api(`categories/${cat.id}/stats`);
   const figure = (value, label, sub) => h('div', { class: 'figure' }, h('b', {}, value), h('span', { class: 'sub' }, label, sub ? h('br') : '', sub || ''));
   const bars = values => { const max = Math.max(...values.map(v => v[1]), 1); return values.map(([label, n]) => h('div', { class: 'bar-row' }, h('span', {}, label),
     h('span', { class: 'track' }, h('span', { class: 'fill', style: { width: (n / max * 100) + '%' } })), h('span', {}, num(n)))); };
-  const pick = h('select', { 'aria-label': 'Kategorie', style: { width: 'auto' }, onchange: () => go('statistik/' + pick.value) },
+  const pick = h('select', { 'aria-label': tr('Kategorie'), style: { width: 'auto' }, onchange: () => go('statistik/' + pick.value) },
     S.categories.map(c => h('option', { value: c.id, selected: c.id === cat.id }, c.name)));
-  const known = n => n < s.items ? `bei ${n} von ${s.items} Einträgen erfasst` : '';
-  const month = m => new Date(m + '-01T00:00').toLocaleDateString('de-CH', { month: 'short', year: 'numeric' });
+  const known = n => n < s.items ? tr('bei {n} von {total} Einträgen erfasst', { n, total: s.items }) : '';
+  const month = m => new Date(m + '-01T00:00').toLocaleDateString(LOCALE, { month: 'short', year: 'numeric' });
   const moves = s.months.filter(m => m.in || m.out);
   return { narrow: true, nodes: [
-    h('div', { class: 'bar' }, h('h1', {}, catIcon(cat, true), 'Statistik'), pick),
-    h('div', { class: 'figures' }, figure(num(s.quantity), cat.unit_many + ' vorhanden'), figure(num(s.items), 'verschiedene Einträge', s.empty ? s.empty + ' aufgebraucht' : ''),
+    h('div', { class: 'bar' }, h('h1', {}, catIcon(cat, true), tr('Statistik')), pick),
+    h('div', { class: 'figures' }, figure(num(s.quantity), cat.unit_many + tr(' vorhanden')), figure(num(s.items), tr('verschiedene Einträge'), s.empty ? s.empty + tr(' aufgebraucht') : ''),
       s.sums.map(x => figure(money(x.total), x.label + ' total', known(x.known))), s.averages.map(x => figure('Ø ' + num(x.value), x.label, known(x.known))),
       Object.keys(STATUS).filter(k => s.alerts[k]).map(k => figure(num(s.alerts[k]), STATUS[k]))),
     h('div', { class: 'chart-cols' },
-      moves.length ? h('section', { class: 'panel' }, h('h2', {}, 'Zu- und Abgänge, 12 Monate'), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Monat'), h('th', { class: 'num' }, 'Zugang'), h('th', { class: 'num' }, 'Abgang'))),
+      moves.length ? h('section', { class: 'panel' }, h('h2', {}, tr('Zu- und Abgänge, 12 Monate')), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, tr('Monat')), h('th', { class: 'num' }, tr('Zugang')), h('th', { class: 'num' }, tr('Abgang')))),
         h('tbody', {}, moves.reverse().map(m => h('tr', {}, h('td', {}, month(m.month)), h('td', { class: 'num' }, num(m.in)), h('td', { class: 'num' }, num(m.out))))))) : null,
-      s.groups.map(g => h('section', { class: 'panel' }, h('h2', {}, g.label), bars(g.values), g.more ? h('p', { class: 'sub' }, `und ${g.more} weitere`) : '')))] };
+      s.groups.map(g => h('section', { class: 'panel' }, h('h2', {}, g.label), bars(g.values), g.more ? h('p', { class: 'sub' }, tr('und {n} weitere', { n: g.more })) : '')))] };
 }
 
 // ── Assistant ───────────────────────────────────────────────────────────────
@@ -795,10 +798,10 @@ function markdown(source, onItem) {
 
 async function pageAssistant(categoryId, chatId) {
   const mine = renderId;
-  const title = h('h1', {}, icon('message-circle'), 'Assistent');
+  const title = h('h1', {}, icon('message-circle'), tr('Assistent'));
   if (!S.categories.length || !S.ai) return { narrow: true, nodes: [h('div', { class: 'bar' }, title), h('div', { class: 'empty-state' }, icon('message-circle'),
-    h('p', {}, S.ai ? 'Lege zuerst eine Kategorie an.' : 'Der Assistent braucht einen KI-Anbieter. Trage ihn in Home Assistant auf der Konfigurationsseite des Add-ons ein.'),
-    S.ai ? h('a', { class: 'btn primary', href: '#neu' }, 'Kategorie hinzufügen') : null)] };
+    h('p', {}, S.ai ? tr('Lege zuerst eine Kategorie an.') : tr('Der Assistent braucht einen KI-Anbieter. Trage ihn in Home Assistant auf der Konfigurationsseite des Add-ons ein.')),
+    S.ai ? h('a', { class: 'btn primary', href: '#neu' }, tr('Kategorie hinzufügen')) : null)] };
   const cat = categoryId ? catById(categoryId) || missing() : catById(store.get('assistant')) || S.categories[0];
   store.set('assistant', cat.id);
   let chat = chatId ? Number(chatId) : null, image = null, sending = false;
@@ -814,21 +817,21 @@ async function pageAssistant(categoryId, chatId) {
     currentHash = hash;
   };
 
-  const pick = h('select', { 'aria-label': 'Kategorie', style: { width: 'auto' }, onchange: () => go('assistent/' + pick.value) },
+  const pick = h('select', { 'aria-label': tr('Kategorie'), style: { width: 'auto' }, onchange: () => go('assistent/' + pick.value) },
     S.categories.map(c => h('option', { value: c.id, selected: c.id === cat.id }, c.name)));
   const thread = h('div', { class: 'thread', role: 'log', 'aria-live': 'polite' });
-  const box = h('textarea', { rows: 1, placeholder: `Frage zu «${cat.name}»`, 'aria-label': 'Nachricht', maxlength: 4000,
+  const box = h('textarea', { rows: 1, placeholder: tr('Frage zu «{name}»', { name: cat.name }), 'aria-label': tr('Nachricht'), maxlength: 4000,
     oninput: grow, onkeydown: ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && matchMedia('(hover: hover)').matches) { ev.preventDefault(); submit(); } } });
   const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: guard(attach) });
-  const clip = iconBtn('camera', 'Foto anhängen', () => file.click());
-  const sendBtn = iconBtn('send', 'Senden', () => submit(), 'send');
+  const clip = iconBtn('camera', tr('Foto anhängen'), () => file.click());
+  const sendBtn = iconBtn('send', tr('Senden'), () => submit(), 'send');
   const attached = h('div', { class: 'attached', hidden: true });
 
   function grow() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, 160) + 'px'; }
   function lock(on) { sending = on; sendBtn.disabled = clip.disabled = on; }
   function showAttached() {
     attached.hidden = !image;
-    attached.replaceChildren(...(image ? [h('img', { src: photoUrl(image), alt: 'Angehängtes Foto' }), iconBtn('x', 'Foto entfernen', () => { image = null; showAttached(); })] : []));
+    attached.replaceChildren(...(image ? [h('img', { src: photoUrl(image), alt: tr('Angehängtes Foto') }), iconBtn('x', tr('Foto entfernen'), () => { image = null; showAttached(); })] : []));
   }
   async function attach() {
     if (!file.files[0]) return;
@@ -843,15 +846,15 @@ async function pageAssistant(categoryId, chatId) {
 
   function card(m) {
     const { state, proposal: p, item_id } = m.action;
-    if (state === 'unusable') return h('p', { class: 'sub' }, icon('triangle-alert'), ' Der Vorschlag war nicht lesbar. Formuliere die Änderung bitte noch einmal.');
-    const label = { add: 'Hinzufügen', edit: 'Ändern', delete: 'Löschen' }[p.kind];
+    if (state === 'unusable') return h('p', { class: 'sub' }, icon('triangle-alert'), tr(' Der Vorschlag war nicht lesbar. Formuliere die Änderung bitte noch einmal.'));
+    const label = { add: tr('Hinzufügen'), edit: tr('Ändern'), delete: tr('Löschen') }[p.kind];
     const rows = [];
     const row = (name, value, old) => rows.push(h('dt', {}, name), h('dd', {}, old !== undefined && old !== '' ? [h('s', {}, old), ' → '] : null, value));
     if (p.new_name) row(cat.name_label, p.new_name, p.name);
-    if (p.quantity !== undefined) row('Menge', units(cat, p.quantity), p.old_quantity === undefined ? undefined : num(p.old_quantity));
+    if (p.quantity !== undefined) row(tr('Menge'), units(cat, p.quantity), p.old_quantity === undefined ? undefined : num(p.old_quantity));
     cat.fields.filter(f => p.data && f.key in p.data).forEach(f => {
       const value = p.data[f.key], old = p.old && p.old[f.key];
-      row(f.label, value === null ? 'leeren' : text(f, value), f.type === 'textarea' ? undefined : text(f, old));
+      row(f.label, value === null ? tr('leeren') : text(f, value), f.type === 'textarea' ? undefined : text(f, old));
     });
     const act = accept => busy(async () => {
       const res = await api(`chat-messages/${m.id}/action`, 'POST', { accept });
@@ -860,25 +863,25 @@ async function pageAssistant(categoryId, chatId) {
       if (accept) await loadState();
       draw();
     });
-    const done = { done: { add: 'Hinzugefügt. Leere Felder ergänzt die KI im Hintergrund.', edit: 'Geändert.', delete: 'Gelöscht.' }[p.kind], dismissed: 'Verworfen.' }[state];
+    const done = { done: { add: tr('Hinzugefügt. Leere Felder ergänzt die KI im Hintergrund.'), edit: tr('Geändert.'), delete: tr('Gelöscht.') }[p.kind], dismissed: tr('Verworfen.') }[state];
     return h('div', { class: 'proposal' }, h('div', { class: 'proposal-head' }, p.image ? h('img', { src: photoUrl(p.image), alt: '' }) : catIcon(cat, true),
-      h('div', {}, h('span', { class: 'sub' }, state === 'pending' ? `Vorschlag: ${label} (noch nicht gespeichert)` : label), h('strong', {}, p.name))), h('dl', {}, rows),
+      h('div', {}, h('span', { class: 'sub' }, state === 'pending' ? tr('Vorschlag: {what} (noch nicht gespeichert)', { what: label }) : label), h('strong', {}, p.name))), h('dl', {}, rows),
       done ? h('p', { class: 'sub' }, icon(state === 'done' ? 'check' : 'x'), ' ' + done, ' ',
-        state === 'done' && p.kind !== 'delete' ? h('button', { type: 'button', class: 'item-link', onclick: () => openItem(item_id) }, 'Eintrag öffnen') : null)
-        : h('div', { class: 'bar' }, btn('Verwerfen', act(false)), btn(label, act(true), p.kind === 'delete' ? 'danger' : 'primary', p.kind === 'delete' ? 'trash-2' : 'check')));
+        state === 'done' && p.kind !== 'delete' ? h('button', { type: 'button', class: 'item-link', onclick: () => openItem(item_id) }, tr('Eintrag öffnen')) : null)
+        : h('div', { class: 'bar' }, btn(tr('Verwerfen'), act(false)), btn(label, act(true), p.kind === 'delete' ? 'danger' : 'primary', p.kind === 'delete' ? 'trash-2' : 'check')));
   }
   let messages = [];
   function draw() {
     if (!messages.length) {
-      const ideas = ['Gib mir einen Überblick über meine Sammlung.', visible(cat).some(f => f.type.startsWith('expiry')) ? 'Was sollte ich als Nächstes verbrauchen?' : null, 'Was fehlt in meiner Sammlung?'].filter(Boolean);
-      thread.replaceChildren(h('div', { class: 'empty-state' }, catIcon(cat), h('p', {}, `Frag etwas zu «${cat.name}» oder schicke ein Foto. Der Assistent kann auch Einträge vorschlagen, gespeichert wird erst nach deiner Bestätigung.`),
+      const ideas = [tr('Gib mir einen Überblick über meine Sammlung.'), visible(cat).some(f => f.type.startsWith('expiry')) ? tr('Was sollte ich als Nächstes verbrauchen?') : null, tr('Was fehlt in meiner Sammlung?')].filter(Boolean);
+      thread.replaceChildren(h('div', { class: 'empty-state' }, catIcon(cat), h('p', {}, tr('Frag etwas zu «{name}» oder schicke ein Foto. Der Assistent kann auch Einträge vorschlagen, gespeichert wird erst nach deiner Bestätigung.', { name: cat.name })),
         h('div', { class: 'quick' }, ideas.map(q => h('button', { type: 'button', onclick: () => { box.value = q; submit(); } }, q)))));
       return;
     }
     thread.replaceChildren(...messages.map(m => h('div', { class: 'msg ' + m.role + (m.state === 'failed' ? ' failed' : '') },
-      m.image ? h('a', { href: photoUrl(m.image), target: '_blank', rel: 'noopener' }, h('img', { src: photoUrl(m.image), alt: 'Foto' })) : null,
-      m.state === 'pending' ? h('p', { class: 'sub' }, icon('loader-circle lucide-spin'), ' Denkt nach …')
-        : m.role === 'user' ? h('p', {}, m.content) : markdown(m.content, openItem),
+      m.image ? h('a', { href: photoUrl(m.image), target: '_blank', rel: 'noopener' }, h('img', { src: photoUrl(m.image), alt: tr('Foto') })) : null,
+      m.state === 'pending' ? h('p', { class: 'sub' }, icon('loader-circle lucide-spin'), tr(' Denkt nach …'))
+        : m.role === 'user' ? h('p', {}, m.content) : markdown(m.content || (m.state === 'failed' ? tr('Die Antwort wurde durch einen Neustart unterbrochen.') : ''), openItem),
       m.action ? card(m) : null)));
   }
   const toEnd = () => window.scrollTo({ top: document.documentElement.scrollHeight });
@@ -922,12 +925,12 @@ async function pageAssistant(categoryId, chatId) {
 
   const showHistory = guard(async () => {
     const { chats } = await api(`categories/${cat.id}/chats`);
-    const d = openDialog('Unterhaltungen: ' + cat.name, { small: true });
-    const empty = () => h('p', { class: 'sub' }, 'Noch keine Unterhaltungen.');
+    const d = openDialog(tr('Unterhaltungen: ') + cat.name, { small: true });
+    const empty = () => h('p', { class: 'sub' }, tr('Noch keine Unterhaltungen.'));
     d.content.append(...(chats.length ? chats.map(c => {
       const row = h('div', { class: 'log' }, h('div', { class: 'grow' }, h('button', { type: 'button', onclick: () => { d.close(); go(`assistent/${cat.id}/${c.id}`); } }, c.title),
-        h('div', { class: 'sub' }, day(c.updated) + ', ' + c.updated.slice(11, 16))), iconBtn('trash-2', `«${c.title}» löschen`, guard(async () => {
-        if (!await ask('Unterhaltung löschen?', `«${c.title}» wird endgültig gelöscht. Deine Einträge bleiben erhalten.`, 'Löschen')) return;
+        h('div', { class: 'sub' }, day(c.updated) + ', ' + c.updated.slice(11, 16))), iconBtn('trash-2', tr('«{name}» löschen', { name: c.title }), guard(async () => {
+        if (!await ask(tr('Unterhaltung löschen?'), tr('«{name}» wird endgültig gelöscht. Deine Einträge bleiben erhalten.', { name: c.title }), tr('Löschen'))) return;
         await api('chats/' + c.id, 'DELETE');
         row.remove();
         if (c.id === chat) { d.close(); go('assistent/' + cat.id); } else if (!d.content.children.length) d.content.append(empty());
@@ -937,9 +940,9 @@ async function pageAssistant(categoryId, chatId) {
   });
   const showPrompt = guard(async () => {
     const { prompt } = await api(`categories/${cat.id}/chat-prompt`);
-    const d = openDialog('Was die KI erhält');
-    d.content.append(h('p', { class: 'sub' }, `Dieser Text geht mit jeder Frage an «${S.ai_provider}», dazu die Unterhaltung und angehängte Fotos. Den ersten Teil bestimmst du in der Kategorie.`), h('pre', { class: 'prompt' }, prompt));
-    d.foot.append(h('a', { class: 'btn', href: `#anpassen/${cat.id}/ki` }, icon('pencil'), 'Anweisungen bearbeiten'));
+    const d = openDialog(tr('Was die KI erhält'));
+    d.content.append(h('p', { class: 'sub' }, tr('Dieser Text geht mit jeder Frage an «{provider}», dazu die Unterhaltung und angehängte Fotos. Den ersten Teil bestimmst du in der Kategorie.', { provider: S.ai_provider })), h('pre', { class: 'prompt' }, prompt));
+    d.foot.append(h('a', { class: 'btn', href: `#anpassen/${cat.id}/ki` }, icon('pencil'), tr('Anweisungen bearbeiten')));
   });
 
   if (chat) {
@@ -948,8 +951,8 @@ async function pageAssistant(categoryId, chatId) {
   } else { address(); draw(); }
   setTimeout(() => { if (alive() && messages.length) toEnd(); }, 50);
   return { narrow: true, nodes: [
-    h('div', { class: 'bar' }, title, pick, iconBtn('history', 'Frühere Unterhaltungen', showHistory, 'bordered'), iconBtn('info', 'Was die KI erhält', showPrompt, 'bordered'),
-      iconBtn('plus', 'Neue Unterhaltung', () => { history.replaceState(null, '', '#assistent/' + cat.id); render(); }, 'bordered')),
+    h('div', { class: 'bar' }, title, pick, iconBtn('history', tr('Frühere Unterhaltungen'), showHistory, 'bordered'), iconBtn('info', tr('Was die KI erhält'), showPrompt, 'bordered'),
+      iconBtn('plus', tr('Neue Unterhaltung'), () => { history.replaceState(null, '', '#assistent/' + cat.id); render(); }, 'bordered')),
     thread, h('div', { class: 'composer' }, attached, h('div', { class: 'composer-row' }, clip, box, sendBtn, file))] };
 }
 
@@ -963,22 +966,22 @@ function pageSettings() {
     const form = new FormData();
     form.append('file', file.files[0]);
     file.value = '';
-    toast('Sicherung wird eingelesen …');
+    toast(tr('Sicherung wird eingelesen …'));
     const r = await api('import', 'POST', form);
     await render();
-    toast(`${r.items} Einträge und ${r.categories} Kategorien importiert` + (r.skipped ? `, ${r.skipped} waren schon da` : ''));
+    toast(tr('{items} Einträge und {categories} Kategorien importiert', r) + (r.skipped ? tr(', {n} waren schon da', { n: r.skipped }) : ''));
   }) });
   return { narrow: true, nodes: [
-    h('div', { class: 'bar' }, h('h1', {}, 'Einstellungen')),
-    h('section', { class: 'panel' }, h('h2', {}, 'Darstellung'), h('div', { class: 'form-grid' },
-      pick('theme', 'Farbschema', [['modern', 'Modern'], ['homeassistant', 'Home Assistant'], ['noir', 'Noir'], ['classic', 'Classic'], ['vineyard', 'Vineyard'], ['champagne', 'Champagne'], ['slate', 'Slate'], ['burgundy', 'Burgundy']], 'modern'),
-      pick('mode', 'Hell / Dunkel', [['system', 'Wie das Gerät'], ['light', 'Hell'], ['dark', 'Dunkel']], 'system'))),
-    h('section', { class: 'panel' }, h('h2', {}, 'Sicherung'), h('p', { class: 'sub', style: { 'margin-bottom': '.75rem' } },
-      'Die ZIP-Datei enthält alles inklusive Fotos, dazu pro Kategorie eine CSV-Tabelle für Excel. Beim Einlesen wird nur ergänzt, was fehlt. Nichts wird überschrieben.'),
-      h('div', { class: 'bar' }, h('a', { class: 'btn', href: 'api/export', download: '' }, icon('download'), 'Exportieren'), btn('Importieren', () => file.click(), '', 'upload'), file)),
-    h('section', { class: 'panel' }, h('h2', {}, 'KI'), h('p', { class: 'sub' }, S.ai
-      ? `Aktiv über «${S.ai_provider}». Beim Erfassen auf «Mit KI ausfüllen» tippen, mit Foto oder nur mit Namen. Der Assistent beantwortet Fragen zu deinen Sammlungen. Fotos und Einträge gehen dabei an diesen Anbieter. Anweisungen gibst du pro Kategorie unter «Kategorie anpassen».`
-      : 'Nicht eingerichtet. Anbieter und Schlüssel trägst du in Home Assistant auf der Konfigurationsseite des Add-ons ein.')),
+    h('div', { class: 'bar' }, h('h1', {}, tr('Einstellungen'))),
+    h('section', { class: 'panel' }, h('h2', {}, tr('Darstellung')), h('div', { class: 'form-grid' },
+      pick('theme', tr('Farbschema'), [['modern', 'Modern'], ['homeassistant', 'Home Assistant'], ['noir', 'Noir'], ['classic', 'Classic'], ['vineyard', 'Vineyard'], ['champagne', 'Champagne'], ['slate', 'Slate'], ['burgundy', 'Burgundy']], 'modern'),
+      pick('mode', tr('Hell / Dunkel'), [['system', tr('Wie das Gerät')], ['light', tr('Hell')], ['dark', tr('Dunkel')]], 'system'))),
+    h('section', { class: 'panel' }, h('h2', {}, tr('Sicherung')), h('p', { class: 'sub', style: { 'margin-bottom': '.75rem' } },
+      tr('Die ZIP-Datei enthält alles inklusive Fotos, dazu pro Kategorie eine CSV-Tabelle für Excel. Beim Einlesen wird nur ergänzt, was fehlt. Nichts wird überschrieben.')),
+      h('div', { class: 'bar' }, h('a', { class: 'btn', href: 'api/export?lang=' + LANG, download: '' }, icon('download'), tr('Exportieren')), btn(tr('Importieren'), () => file.click(), '', 'upload'), file)),
+    h('section', { class: 'panel' }, h('h2', {}, tr('KI')), h('p', { class: 'sub' }, S.ai
+      ? tr('Aktiv über «{provider}». Beim Erfassen auf «Mit KI ausfüllen» tippen, mit Foto oder nur mit Namen. Der Assistent beantwortet Fragen zu deinen Sammlungen. Fotos und Einträge gehen dabei an diesen Anbieter. Anweisungen gibst du pro Kategorie unter «Kategorie anpassen».', { provider: S.ai_provider })
+      : tr('Nicht eingerichtet. Anbieter und Schlüssel trägst du in Home Assistant auf der Konfigurationsseite des Add-ons ein.'))),
     h('p', { class: 'sub' }, 'Collection Tracker ' + document.body.dataset.version)] };
 }
 

@@ -17,14 +17,15 @@ import uuid
 import zipfile
 from datetime import date, datetime, timedelta
 
-from flask import Flask, Response, g, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, g, has_request_context, jsonify, render_template, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 import ai
 import prompts
 from catalog import CATEGORY_ICONS, FIELD_TYPES, TEMPLATES, coerce, item_status
+from i18n import pick_language, tr, translate_template
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.0"
 OPTIONS_PATH = os.environ.get("OPTIONS_PATH", "/data/options.json")
 DATA_DIR = os.environ.get("DATA_DIR") or (
     "/share/collection-tracker" if os.path.isdir("/share")
@@ -149,8 +150,8 @@ def init_db():
         for column in PROMPT_KEYS:  # added in 1.1.0
             if column not in have:
                 db.execute(f"ALTER TABLE categories ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
-        db.execute("UPDATE chat_messages SET state='failed', content=? WHERE state='pending'",
-                   ("Die Antwort wurde durch einen Neustart unterbrochen.",))
+        # Without text: the page explains it in its own language.
+        db.execute("UPDATE chat_messages SET state='failed', content='' WHERE state='pending'")
     db.close()
 
 
@@ -184,6 +185,20 @@ def close_db(_exc=None):
         db.close()
 
 
+# ── Language ─────────────────────────────────────────────────────────────────
+
+def language():
+    """The page reports the language of Home Assistant; direct calls fall back to the browser's."""
+    if not has_request_context():
+        return "en"
+    return pick_language(request.headers.get("X-Language"), request.args.get("lang"),
+                         request.headers.get("Accept-Language"))
+
+
+def say(text, **values):
+    return tr(text, language(), **values)
+
+
 # ── Requests & errors ────────────────────────────────────────────────────────
 
 class ApiError(Exception):
@@ -206,28 +221,28 @@ def handle_http_error(e):
 def require_app_header():
     """Other websites cannot send this header, which blocks cross-site writes."""
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("X-Requested-With") != "fetch":
-        raise ApiError("Ungültige Anfrage", 403)
+        raise ApiError(say("Ungültige Anfrage"), 403)
 
 
 def body():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        raise ApiError("Ungültige Anfrage")
+        raise ApiError(say("Ungültige Anfrage"))
     return payload
 
 
 def clean_text(value, label, limit=100, required=True):
     text = value.strip() if isinstance(value, str) else ""
     if required and not text:
-        raise ApiError(f"{label} fehlt")
+        raise ApiError(say("{label} fehlt", label=label))
     if len(text) > limit:
-        raise ApiError(f"{label} ist zu lang (max. {limit} Zeichen)")
+        raise ApiError(say("{label} ist zu lang (max. {limit} Zeichen)", label=label, limit=limit))
     return text
 
 
 def clean_int(value, label, low, high):
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
-        raise ApiError(f"{label}: ganze Zahl von {low} bis {high} erwartet")
+        raise ApiError(say("{label}: ganze Zahl von {low} bis {high} erwartet", label=label, low=low, high=high))
     return value
 
 
@@ -235,28 +250,28 @@ def clean_int(value, label, low, high):
 
 def clean_fields(raw):
     if not isinstance(raw, list) or len(raw) > 100:
-        raise ApiError("Ungültige Felder")
+        raise ApiError(say("Ungültige Felder"))
     fields, keys = [], set()
     for entry in raw:
         if not isinstance(entry, dict):
-            raise ApiError("Ungültige Felder")
-        label = clean_text(entry.get("label"), "Feldname")
+            raise ApiError(say("Ungültige Felder"))
+        label = clean_text(entry.get("label"), say("Feldname"))
         if entry.get("type") not in FIELD_TYPES:
-            raise ApiError(f"Feld «{label}»: unbekannter Typ")
+            raise ApiError(say("Feld «{label}»: unbekannter Typ", label=label))
         key = entry.get("key") or f"f_{uuid.uuid4().hex[:10]}"
         if not isinstance(key, str) or not FIELD_KEY.fullmatch(key) or key in keys:
-            raise ApiError(f"Feld «{label}»: ungültiger Schlüssel")
+            raise ApiError(say("Feld «{label}»: ungültiger Schlüssel", label=label))
         keys.add(key)
         options = entry.get("options") or []
         if not isinstance(options, list) or len(options) > 300:
-            raise ApiError(f"Feld «{label}»: ungültige Auswahl")
-        options = [clean_text(o, "Auswahlwert") for o in options]
+            raise ApiError(say("Feld «{label}»: ungültige Auswahl", label=label))
+        options = [clean_text(o, say("Auswahlwert")) for o in options]
         if entry["type"] == "select" and not options:
-            raise ApiError(f"Feld «{label}»: mindestens ein Auswahlwert nötig")
+            raise ApiError(say("Feld «{label}»: mindestens ein Auswahlwert nötig", label=label))
         fields.append({
             "key": key, "label": label, "type": entry["type"],
             "options": list(dict.fromkeys(options)),
-            "unit": clean_text(entry.get("unit"), "Einheit", 20, required=False),
+            "unit": clean_text(entry.get("unit"), say("Einheit"), 20, required=False),
             "card": bool(entry.get("card")), "filter": bool(entry.get("filter")),
             "hidden": bool(entry.get("hidden")), "chat": bool(entry.get("chat", True)),
         })
@@ -266,20 +281,20 @@ def clean_fields(raw):
 def clean_category(raw):
     icon, color = raw.get("icon"), raw.get("color")
     if icon not in CATEGORY_ICONS:
-        raise ApiError("Unbekanntes Symbol")
+        raise ApiError(say("Unbekanntes Symbol"))
     if not isinstance(color, str) or not COLOR.fullmatch(color):
-        raise ApiError("Ungültige Farbe")
+        raise ApiError(say("Ungültige Farbe"))
     return {
-        "name": clean_text(raw.get("name"), "Name der Kategorie"),
+        "name": clean_text(raw.get("name"), say("Name der Kategorie")),
         "icon": icon,
         "color": color,
-        "unit_one": clean_text(raw.get("unit_one"), "Einheit (Einzahl)", 30),
-        "unit_many": clean_text(raw.get("unit_many"), "Einheit (Mehrzahl)", 30),
-        "name_label": clean_text(raw.get("name_label"), "Bezeichnung des Namensfelds", 60),
-        "warn_days": clean_int(raw.get("warn_days"), "Vorwarnzeit", 0, 3650),
+        "unit_one": clean_text(raw.get("unit_one"), say("Einheit (Einzahl)"), 30),
+        "unit_many": clean_text(raw.get("unit_many"), say("Einheit (Mehrzahl)"), 30),
+        "name_label": clean_text(raw.get("name_label"), say("Bezeichnung des Namensfelds"), 60),
+        "warn_days": clean_int(raw.get("warn_days"), say("Vorwarnzeit"), 0, 3650),
         "fields": clean_fields(raw.get("fields")),
-        "scan_prompt": clean_text(raw.get("scan_prompt"), "KI-Anweisung", prompts.MAX_PROMPT, required=False),
-        "chat_prompt": clean_text(raw.get("chat_prompt"), "Assistenten-Anweisung", prompts.MAX_PROMPT, required=False),
+        "scan_prompt": clean_text(raw.get("scan_prompt"), say("KI-Anweisung"), prompts.MAX_PROMPT, required=False),
+        "chat_prompt": clean_text(raw.get("chat_prompt"), say("Assistenten-Anweisung"), prompts.MAX_PROMPT, required=False),
     }
 
 
@@ -294,7 +309,7 @@ def get_category(category_id):
     row = get_db().execute(
         "SELECT * FROM categories WHERE id=? AND deleted IS NULL", (category_id,)).fetchone()
     if not row:
-        raise ApiError("Kategorie nicht gefunden", 404)
+        raise ApiError(say("Kategorie nicht gefunden"), 404)
     return category_dict(row)
 
 
@@ -342,9 +357,10 @@ def api_state():
         category["quantity"] = sum(i["quantity"] for i in items)
         category["alerts"] = {s: sum(s in i["status"] for i in items) for s in ("expired", "soon", "low")}
     return jsonify(
-        categories=categories, templates=TEMPLATES, field_types=FIELD_TYPES, icons=CATEGORY_ICONS,
+        categories=categories, templates=[translate_template(t, language()) for t in TEMPLATES],
+        field_types={k: say(v) for k, v in FIELD_TYPES.items()}, icons=CATEGORY_ICONS,
         currency=opts["currency"], ai=ai.is_configured(opts), ai_provider=opts["ai_provider"],
-        default_chat_prompt=prompts.DEFAULT_CHAT)
+        default_chat_prompt=say(prompts.DEFAULT_CHAT))
 
 
 @app.post("/api/categories")
@@ -380,7 +396,7 @@ def api_category_update(category_id):
                 if key not in data:
                     continue
                 try:
-                    value = coerce(new_types[key]["type"], data[key])
+                    value = coerce(new_types[key]["type"], data[key], language())
                 except ValueError:
                     value = None
                     losses[key] = losses.get(key, 0) + 1
@@ -390,7 +406,7 @@ def api_category_update(category_id):
             if data != before:
                 updates.append((json.dumps(data, ensure_ascii=False), row["id"]))
     if losses and payload.get("confirm") is not True:
-        raise ApiError("Dabei gehen gespeicherte Werte verloren", 409, losses=[
+        raise ApiError(say("Dabei gehen gespeicherte Werte verloren"), 409, losses=[
             {"label": old_types[k]["label"], "count": n, "removed": k in removed} for k, n in losses.items()])
     row = {**values, "fields": json.dumps(values["fields"], ensure_ascii=False)}
     with db:
@@ -419,7 +435,7 @@ def api_category_restore(category_id):
 def api_category_order():
     ids = body().get("ids")
     if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
-        raise ApiError("Ungültige Reihenfolge")
+        raise ApiError(say("Ungültige Reihenfolge"))
     with get_db() as db:
         db.executemany("UPDATE categories SET position=? WHERE id=?", [(n, i) for n, i in enumerate(ids)])
     return jsonify(ok=True)
@@ -430,22 +446,23 @@ def api_category_order():
 def clean_item(raw, category):
     values = raw.get("data")
     if not isinstance(values, dict):
-        raise ApiError("Ungültige Daten")
+        raise ApiError(say("Ungültige Daten"))
     data = {}
     for field in category["fields"]:
         try:
-            value = coerce(field["type"], values.get(field["key"]))
+            value = coerce(field["type"], values.get(field["key"]), language())
         except ValueError:
-            raise ApiError(f"«{field['label']}»: Wert passt nicht zum Typ {FIELD_TYPES[field['type']]}",
+            raise ApiError(say("«{label}»: Wert passt nicht zum Typ {type}", label=field["label"],
+                               type=say(FIELD_TYPES[field["type"]])),
                            field=field["key"])
         if value is not None:
             data[field["key"]] = value
     image = raw.get("image") or None
     if image is not None and not (isinstance(image, str) and IMAGE_NAME.fullmatch(image)):
-        raise ApiError("Ungültiges Bild")
+        raise ApiError(say("Ungültiges Bild"))
     return {
         "name": clean_text(raw.get("name"), category["name_label"], 300),
-        "quantity": clean_int(raw.get("quantity"), "Menge", 0, 1_000_000),
+        "quantity": clean_int(raw.get("quantity"), say("Menge"), 0, 1_000_000),
         "image": image,
         "data": json.dumps(data, ensure_ascii=False),
     }
@@ -454,7 +471,7 @@ def clean_item(raw, category):
 def get_item_row(item_id):
     row = get_db().execute("SELECT * FROM items WHERE id=? AND deleted IS NULL", (item_id,)).fetchone()
     if not row:
-        raise ApiError("Eintrag nicht gefunden", 404)
+        raise ApiError(say("Eintrag nicht gefunden"), 404)
     return row
 
 
@@ -524,7 +541,7 @@ def api_item_update(item_id):
 
 @app.post("/api/items/<int:item_id>/quantity")
 def api_item_quantity(item_id):
-    delta = clean_int(body().get("delta"), "Änderung", -1_000_000, 1_000_000)
+    delta = clean_int(body().get("delta"), say("Änderung"), -1_000_000, 1_000_000)
     db = get_db()
     row = get_item_row(item_id)
     quantity = min(max(row["quantity"] + delta, 0), 1_000_000)
@@ -584,7 +601,7 @@ def api_image_upload():
     from PIL import Image, ImageOps
     upload = request.files.get("image")
     if not upload:
-        raise ApiError("Kein Bild erhalten")
+        raise ApiError(say("Kein Bild erhalten"))
     try:
         with Image.open(upload.stream) as img:
             img = ImageOps.exif_transpose(img)
@@ -596,21 +613,21 @@ def api_image_upload():
             name = f"{uuid.uuid4().hex}.jpg"
             img.convert("RGB").save(os.path.join(upload_dir(), name), quality=85, optimize=True)
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-        raise ApiError("Das Bild konnte nicht gelesen werden (JPG, PNG, WebP oder GIF)")
+        raise ApiError(say("Das Bild konnte nicht gelesen werden (JPG, PNG, WebP oder GIF)"))
     return jsonify(image=name), 201
 
 
 @app.get("/uploads/<name>")
 def uploads(name):
     if not IMAGE_NAME.fullmatch(name):
-        raise ApiError("Nicht gefunden", 404)
+        raise ApiError(say("Nicht gefunden"), 404)
     return send_from_directory(os.path.abspath(upload_dir()), name, max_age=31536000)
 
 
 def load_image(name):
     path = os.path.join(upload_dir(), name) if isinstance(name, str) and IMAGE_NAME.fullmatch(name) else ""
     if not os.path.isfile(path):
-        raise ApiError("Bild nicht gefunden", 404)
+        raise ApiError(say("Bild nicht gefunden"), 404)
     with open(path, "rb") as fh:
         content = base64.standard_b64encode(fh.read()).decode()
     return content, {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}[name.rsplit(".", 1)[1]]
@@ -631,18 +648,18 @@ def api_analyze(category_id):
     """Suggest values from a photo, from what is already entered, or from both."""
     category, opts = get_category(category_id), load_options()
     if not ai.is_configured(opts):
-        raise ApiError("Kein KI-Anbieter eingerichtet")
+        raise ApiError(say("Kein KI-Anbieter eingerichtet"))
     payload = body()
     known = known_facts(category, payload.get("name"), payload.get("data"))
     if not payload.get("image") and not known:
-        raise ApiError("Zuerst ein Foto oder einen Namen erfassen")
+        raise ApiError(say("Zuerst ein Foto oder einen Namen erfassen"))
     image_b64, media_type = load_image(payload["image"]) if payload.get("image") else (None, None)
     try:
-        item_name, data = ai.analyze(opts, category, image_b64, media_type, known)
+        item_name, data = ai.analyze(opts, category, image_b64, media_type, known, language())
     except Exception as e:  # every provider SDK raises its own error types
         app.logger.warning("AI analysis failed: %s: %s", type(e).__name__, e)
-        raise ApiError(f"Die KI-Erkennung ist fehlgeschlagen ({type(e).__name__}). "
-                       "Details stehen im Add-on-Protokoll.", 502)
+        raise ApiError(say("Die KI-Erkennung ist fehlgeschlagen ({error}). Details stehen im Add-on-Protokoll.",
+                           error=type(e).__name__), 502)
     return jsonify(name=item_name, data=data)
 
 
@@ -663,7 +680,7 @@ def get_chat(chat_id):
     row = get_db().execute("SELECT h.* FROM chats h JOIN categories c ON c.id=h.category_id "
                            "WHERE h.id=? AND c.deleted IS NULL", (chat_id,)).fetchone()
     if not row:
-        raise ApiError("Unterhaltung nicht gefunden", 404)
+        raise ApiError(say("Unterhaltung nicht gefunden"), 404)
     return dict(row)
 
 
@@ -673,11 +690,11 @@ def message_dict(row):
     return d
 
 
-def propose(category, items, kind, raw, photos):
+def propose(category, items, kind, raw, photos, lang):
     """Check an action block and describe it for the confirmation card; None if unusable."""
     if not raw:
         return None
-    data = ai.action_data(category, raw)
+    data = ai.action_data(category, raw, lang)
     quantity = raw.get("quantity")
     if isinstance(quantity, str) and quantity.strip().isdigit():
         quantity = int(quantity)
@@ -706,7 +723,7 @@ def propose(category, items, kind, raw, photos):
     return change if data or "new_name" in change or "quantity" in change else None
 
 
-def answer_chat(message_id):
+def answer_chat(message_id, lang):
     """Background job: fill the pending assistant message."""
     db = connect()
     try:
@@ -726,19 +743,21 @@ def answer_chat(message_id):
             image = next((i for i in reversed(recent) if i), None)
             image_b64, media_type = load_image(image) if image else (None, None)
             messages = [{"role": m["role"], "content": m["content"]} for m in history if m["content"]]
-            system = ai.chat_system_prompt(category, items, len(photos), bool(image_b64), history[-1]["content"])
+            system = ai.chat_system_prompt(category, items, len(photos), bool(image_b64), history[-1]["content"],
+                                           lang)
             raw = ai.chat(load_options(), system, messages, image_b64, media_type)
             text, kind, data = ai.split_action(raw)
-            text = ai.tidy_reply(text, items)
+            text = ai.tidy_reply(text, items, lang)
             if kind:
-                proposal = propose(category, items, kind, data, photos)
+                proposal = propose(category, items, kind, data, photos, lang)
                 action = {"state": "pending", "proposal": proposal} if proposal else {"state": "unusable"}
             if not text and not action:
                 raise ValueError("empty answer")
         except Exception as e:  # every provider SDK raises its own error types
             app.logger.warning("Assistant failed: %s: %s", type(e).__name__, e)
             state, action = "failed", None
-            text = f"Die KI hat nicht geantwortet ({type(e).__name__}). Details stehen im Add-on-Protokoll."
+            text = tr("Die KI hat nicht geantwortet ({error}). Details stehen im Add-on-Protokoll.", lang,
+                      error=type(e).__name__)
         with db:
             db.execute("UPDATE chat_messages SET content=?, state=?, action=?, timestamp=? WHERE id=?",
                        (text, state, json.dumps(action, ensure_ascii=False) if action else None,
@@ -747,7 +766,7 @@ def answer_chat(message_id):
         db.close()
 
 
-def enrich_item(item_id):
+def enrich_item(item_id, lang):
     """Background job: let the AI fill the empty fields of an item added in the chat."""
     db = connect()
     try:
@@ -755,7 +774,7 @@ def enrich_item(item_id):
         category = category_dict(db.execute("SELECT * FROM categories WHERE id=?", (row["category_id"],)).fetchone())
         image_b64, media_type = load_image(row["image"]) if row["image"] else (None, None)
         _, found = ai.analyze(load_options(), category, image_b64, media_type,
-                              known_facts(category, row["name"], json.loads(row["data"])))
+                              known_facts(category, row["name"], json.loads(row["data"])), lang)
         with db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT data FROM items WHERE id=?", (item_id,)).fetchone()
@@ -779,35 +798,35 @@ def api_chats(category_id):
 def api_chat_prompt(category_id):
     """Everything the assistant sends along with each question."""
     category = get_category(category_id)
-    return jsonify(prompt=ai.chat_system_prompt(category, items_of(get_db(), category)))
+    return jsonify(prompt=ai.chat_system_prompt(category, items_of(get_db(), category), lang=language()))
 
 
 @app.post("/api/categories/<int:category_id>/chat")
 def api_chat_send(category_id):
     get_category(category_id)
     if not ai.is_configured(load_options()):
-        raise ApiError("Kein KI-Anbieter eingerichtet")
+        raise ApiError(say("Kein KI-Anbieter eingerichtet"))
     payload = body()
     image = payload.get("image") or None
     if image is not None:
         load_image(image)
-    text = clean_text(payload.get("message"), "Nachricht", 4000, required=not image) or "Was zeigt dieses Foto?"
+    text = clean_text(payload.get("message"), say("Nachricht"), 4000, required=not image) or say("Was zeigt dieses Foto?")
     now, db = datetime.now().isoformat(timespec="seconds"), get_db()
     chat_id = payload.get("chat_id")
     if chat_id is not None and get_chat(chat_id)["category_id"] != category_id:
-        raise ApiError("Unterhaltung nicht gefunden", 404)
+        raise ApiError(say("Unterhaltung nicht gefunden"), 404)
     with db:
         db.execute("BEGIN IMMEDIATE")
         if chat_id is None:
             chat_id = db.execute("INSERT INTO chats (category_id, title, created, updated) VALUES (?,?,?,?)",
                                  (category_id, text[:60], now, now)).lastrowid
         elif db.execute("SELECT 1 FROM chat_messages WHERE chat_id=? AND state='pending'", (chat_id,)).fetchone():
-            raise ApiError("Der Assistent antwortet noch", 409)
+            raise ApiError(say("Der Assistent antwortet noch"), 409)
         db.execute("UPDATE chats SET updated=? WHERE id=?", (now, chat_id))
         add = ("INSERT INTO chat_messages (chat_id, role, content, image, state, timestamp) VALUES (?,?,?,?,?,?)")
         db.execute(add, (chat_id, "user", text, image, "done", now))
         message_id = db.execute(add, (chat_id, "assistant", "", None, "pending", now)).lastrowid
-    run_in_background(answer_chat, message_id)
+    run_in_background(answer_chat, message_id, language())
     return jsonify(chat_id=chat_id), 201
 
 
@@ -833,7 +852,7 @@ def api_chat_action(message_id):
     db = get_db()
     row = db.execute("SELECT * FROM chat_messages WHERE id=?", (message_id,)).fetchone()
     if not row:
-        raise ApiError("Nachricht nicht gefunden", 404)
+        raise ApiError(say("Nachricht nicht gefunden"), 404)
     category = get_category(get_chat(row["chat_id"])["category_id"])
     added = None
     with db:
@@ -841,7 +860,7 @@ def api_chat_action(message_id):
         row = db.execute("SELECT * FROM chat_messages WHERE id=?", (message_id,)).fetchone()
         action = json.loads(row["action"]) if row["action"] else {}
         if action.get("state") != "pending":
-            raise ApiError("Dieser Vorschlag ist bereits erledigt", 409)
+            raise ApiError(say("Dieser Vorschlag ist bereits erledigt"), 409)
         plan = action["proposal"]
         action["state"] = "done" if accept else "dismissed"
         if accept and plan["kind"] == "add":
@@ -859,7 +878,7 @@ def api_chat_action(message_id):
         db.execute("UPDATE chat_messages SET action=? WHERE id=?",
                    (json.dumps(action, ensure_ascii=False), message_id))
     if added:
-        run_in_background(enrich_item, added)
+        run_in_background(enrich_item, added, language())
     return jsonify(message=message_dict(db.execute("SELECT * FROM chat_messages WHERE id=?", (message_id,)).fetchone()))
 
 
@@ -904,12 +923,12 @@ def api_stats(category_id):
             counts = {}
             for value, quantity in have:
                 for part in value if isinstance(value, list) else [value]:
-                    label = "Ja" if part is True else str(part)
+                    label = say("Ja") if part is True else str(part)
                     counts[label] = counts.get(label, 0) + quantity
             if field["type"] == "bool":
-                rest = sum(i["quantity"] for i in stock) - counts.get("Ja", 0)
+                rest = sum(i["quantity"] for i in stock) - counts.get(say("Ja"), 0)
                 if rest:
-                    counts["Nein"] = rest
+                    counts[say("Nein")] = rest
             top = sorted(counts.items(), key=lambda x: (-x[1], x[0]))
             groups.append({"label": field["label"], "values": top[:10], "more": max(len(top) - 10, 0)})
     today = date.today()  # the current month and the 11 before it
@@ -956,7 +975,7 @@ CATEGORY_KEYS = ("uid", "name", "icon", "color", "unit_one", "unit_many", "name_
 
 def csv_cell(value):
     if value is True:
-        return "Ja"
+        return say("Ja")
     if isinstance(value, list):
         value = ", ".join(value)
     # A leading = + - @ would run as a formula in Excel.
@@ -978,13 +997,13 @@ def api_export():
             images |= {i["image"] for i in items if i["image"]}
             backup.append({**{k: category[k] for k in CATEGORY_KEYS}, "items": items})
             table = io.StringIO()
-            writer = csv.writer(table, delimiter=";")
-            writer.writerow([category["name_label"], "Menge", *(x["label"] for x in category["fields"])])
+            writer = csv.writer(table, delimiter=";" if language() == "de" else ",")
+            writer.writerow([category["name_label"], say("Menge"), *(x["label"] for x in category["fields"])])
             for item in items:
                 writer.writerow([csv_cell(item["name"]), item["quantity"],
                                  *(csv_cell(item["data"].get(x["key"])) for x in category["fields"])])
             safe = re.sub(r"[^\w\- ]", "_", category["name"]).strip()
-            archive.writestr(f"tabellen/{number:02d} {safe}.csv", "\ufeff" + table.getvalue())
+            archive.writestr(f"{say('tabellen')}/{number:02d} {safe}.csv", "\ufeff" + table.getvalue())
         archive.writestr("backup.json", json.dumps(
             {"format": "collection-tracker", "version": 1, "categories": backup}, ensure_ascii=False, indent=1))
         for name in sorted(images):
@@ -992,7 +1011,7 @@ def api_export():
             if os.path.isfile(path):
                 archive.write(path, f"images/{name}", zipfile.ZIP_STORED)
     return Response(buffer.getvalue(), mimetype="application/zip", headers={
-        "Content-Disposition": f"attachment; filename=sammlungen-{date.today().isoformat()}.zip"})
+        "Content-Disposition": f"attachment; filename={say('sammlungen')}-{date.today().isoformat()}.zip"})
 
 
 @app.post("/api/import")
@@ -1000,18 +1019,18 @@ def api_import():
     """Add everything from a backup that is not here yet. Never overwrites."""
     upload = request.files.get("file")
     if not upload:
-        raise ApiError("Keine Datei erhalten")
+        raise ApiError(say("Keine Datei erhalten"))
     added = {"categories": 0, "items": 0, "skipped": 0}
     db = get_db()
     try:
         with zipfile.ZipFile(upload.stream) as archive:
             backup = json.loads(archive.read("backup.json"))
             if backup.get("format") != "collection-tracker" or backup.get("version") != 1:
-                raise ApiError("Das ist keine Sicherung des Collection Trackers")
+                raise ApiError(say("Das ist keine Sicherung des Collection Trackers"))
             wanted = set()
             with db:
                 for raw in backup["categories"]:
-                    values, uid = clean_category(raw), clean_text(raw["uid"], "Kennung", 64)
+                    values, uid = clean_category(raw), clean_text(raw["uid"], say("Kennung"), 64)
                     db.execute("DELETE FROM categories WHERE uid=? AND deleted IS NOT NULL", (uid,))
                     row = db.execute("SELECT * FROM categories WHERE uid=?", (uid,)).fetchone()
                     if row:
@@ -1021,7 +1040,7 @@ def api_import():
                         added["categories"] += 1
                     for raw_item in raw["items"]:
                         item = clean_item(raw_item, category)
-                        item_uid = clean_text(raw_item["uid"], "Kennung", 64)
+                        item_uid = clean_text(raw_item["uid"], say("Kennung"), 64)
                         db.execute("DELETE FROM items WHERE uid=? AND deleted IS NOT NULL", (item_uid,))
                         if db.execute("SELECT 1 FROM items WHERE uid=?", (item_uid,)).fetchone():
                             added["skipped"] += 1
@@ -1045,7 +1064,7 @@ def api_import():
                             fh.write(content)
     except (zipfile.BadZipFile, KeyError, TypeError, AttributeError, ValueError) as e:
         app.logger.warning("Import failed: %s: %s", type(e).__name__, e)
-        raise ApiError("Die Datei ist keine gültige Sicherung. Es wurde nichts importiert.")
+        raise ApiError(say("Die Datei ist keine gültige Sicherung. Es wurde nichts importiert."))
     return jsonify(added)
 
 

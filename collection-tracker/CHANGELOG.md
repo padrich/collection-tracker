@@ -1,25 +1,34 @@
 # Changelog
 
+## 1.2.0
+
+- **English and German.** The app follows the language of Home Assistant: German if Home Assistant is set to German, English otherwise. This covers the interface, templates, messages, add-on settings, CSV export and the answers of the AI.
+- Categories you already have keep their names and fields. They are your data and are not translated.
+- The sidebar entry is now called «Collection Tracker», because Home Assistant cannot translate it.
+- Documentation in English, with a German version below it.
+
+*Deutsch: Die App richtet sich nach der Sprache von Home Assistant, Deutsch oder sonst Englisch. Bestehende Kategorien bleiben unverändert.*
+
 ## 1.1.2
 
-- Uhrzeiten und Tageswechsel richten sich nach der Zeitzone von Home Assistant statt nach der Weltzeit.
+- Times and the change of day follow the time zone of Home Assistant instead of UTC.
 
 ## 1.1.0
 
-- **Assistent pro Kategorie**, nach dem Vorbild des Sommeliers im Wine Tracker: beantwortet Fragen zu deinen Einträgen, erkennt Fotos und schlägt vor, Einträge hinzuzufügen, zu ändern oder zu löschen. Gespeichert wird erst nach deiner Bestätigung.
-- **KI-Anweisungen pro Kategorie**, getrennt für das Erfassen und für den Assistenten. Für Wein sind die Vorgaben des Wine Trackers hinterlegt («Vorschlag einsetzen»).
-- «Mit KI ausfüllen» geht jetzt auch ohne Foto, nur mit dem Namen, und berücksichtigt bereits Eingetragenes.
-- Die KI erfindet keine Kaufdaten, Preise, Lagerorte und Bewertungen mehr und rechnet Einheiten um (750 ml werden 0.75 l).
-- Weinvorlage mit Geschmacksprofil und Reifephasen.
-- Neue Option für ein eigenes Modell des Assistenten.
+- **One assistant per category**, modelled on the sommelier of the Wine Tracker: answers questions about your items, recognises photos and suggests adding, changing or deleting items. Nothing is saved until you confirm.
+- **AI instructions per category**, separate for adding items and for the assistant. The Wine Tracker's instructions are included for wine («Insert suggestion»).
+- «Fill in with AI» also works without a photo, with just the name, and takes into account what is already entered.
+- The AI no longer invents purchase dates, prices, locations and ratings, and converts units (750 ml becomes 0.75 l).
+- Wine template with taste profile and maturity phases.
+- New option for a separate assistant model.
 
 ## 1.0.1
 
-- Neues Icon: offene Kiste mit Buch, Platte und Baustein.
-- Das Projekt heisst jetzt collection-tracker, die Adresse des Repositorys ist angepasst.
-- Beschreibung mit den Unterschieden zum Wine Tracker von xenofex7.
+- New icon: open box with a book, a record and a brick.
+- The project is now called collection-tracker, and the repository address has been updated.
+- Description of the differences to the Wine Tracker by xenofex7.
 
 ## 1.0.0
 
-- Erste Version: frei konfigurierbare Kategorien und Informationsfelder, Vorlagen, Fotos, KI-Erkennung, Filter, Hinweise, Verlauf, Statistik, Sicherung.
-- Modernes Standard-Design in Graphit, Weiss und Mint, hell und dunkel.
+- First version: configurable categories and information fields, templates, photos, AI recognition, filters, alerts, history, statistics, backup.
+- Modern default design in graphite, white and mint, light and dark.

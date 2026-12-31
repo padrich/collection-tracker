@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import zipfile
 from datetime import date, timedelta
 
 import pytest
@@ -12,16 +13,18 @@ sys.path.insert(0, APP_DIR)
 import ai  # noqa: E402
 import app as ct  # noqa: E402
 import catalog  # noqa: E402
+import i18n  # noqa: E402
+import prompts  # noqa: E402
 
 
 class Api:
     def __init__(self, client):
-        self.client = client
+        self.client, self.lang = client, "de"
 
     def __call__(self, method, path, payload=None, status=200, **kw):
         if payload is not None:
             kw["json"] = payload
-        res = self.client.open(path, method=method, headers={"X-Requested-With": "fetch"}, **kw)
+        res = self.client.open(path, method=method, headers={"X-Requested-With": "fetch", "X-Language": self.lang}, **kw)
         assert res.status_code == status, res.get_data(as_text=True)
         return res.get_json()
 
@@ -209,7 +212,7 @@ def test_backup_roundtrip(api, tmp_path, monkeypatch):
     add(api, cat, "=Alien", image=name, genre=["Horror"], seen=True, price="9.90")
     add(api, cat, "Heat")
     before = api("GET", f"/api/categories/{cat['id']}/items")["items"]
-    dump = api.client.get("/api/export").data
+    dump = api.client.get("/api/export?lang=de").data
     send = lambda content, status=200: api("POST", "/api/import", data={"file": (io.BytesIO(content), "b.zip")}, status=status)
 
     assert send(dump) == {"categories": 0, "items": 0, "skipped": 2}
@@ -473,3 +476,88 @@ def test_names_are_linked_once_and_only_if_unambiguous():
         'Der "[heida Reserve](item:2)" vor [Heida](item:1), Heida, Heidamann, Rosso, CD.')
     assert ai.tidy_reply("**[Heida](item:1)** und Heida", items) == "**[Heida](item:1)** und Heida"
     assert ai.tidy_reply("Heida", []) == "Heida"
+
+
+# ── Languages ────────────────────────────────────────────────────────────────
+
+def source(*path):
+    with open(os.path.join(APP_DIR, *path), encoding="utf-8") as fh:
+        return fh.read()
+
+
+@pytest.mark.parametrize("tags,want", [
+    (("de",), "de"), (("de-CH",), "de"), (("gsw",), "de"), (("fr",), "en"), (("den",), "en"), ((None, ""), "en"),
+    ((None, None, "de-CH,de;q=0.9"), "de"), ((None, None, "de,en;q=0.9"), "de"), (("en", None, "de"), "en"),
+])
+def test_language_choice(tags, want):
+    assert i18n.pick_language(*tags) == want
+
+
+def test_every_text_has_an_english_version():
+    texts = set(catalog.FIELD_TYPES.values())
+    for t in catalog.TEMPLATES:
+        texts |= {t["group"], t["name"], t["name_label"], t["description"], t["scan_prompt"], t["chat_prompt"]}
+        texts |= {x for field in t["fields"] for x in (field["label"], field["unit"], *field["options"])}
+    texts |= set(re.findall(r'\b(?:say|tr)\("([^"]+)"', source("app.py") + source("ai.py")))
+    assert not {x for x in texts if x and x not in i18n.EN and x not in i18n.SAME}
+    english = json.loads(re.search(r"const EN = (\{.*?\n\});", source("static", "i18n.js"), re.DOTALL).group(1))
+    assert set(re.findall(r"\btr\('([^']+)'", source("static", "app.js"))) == set(english)
+    for texts in (i18n.EN, english):  # same placeholders
+        for de, en in texts.items():
+            assert set(re.findall(r"\{\w+\}", de)) == set(re.findall(r"\{\w+\}", en)), de
+
+
+@pytest.mark.parametrize("t", catalog.TEMPLATES, ids=lambda t: t["id"])
+def test_english_templates_work(api, t):
+    api.lang = "en"
+    english = next(x for x in api("GET", "/api/state")["templates"] if x["id"] == t["id"])
+    assert [x["key"] for x in english["fields"]] == [x["key"] for x in t["fields"]]
+    assert all(len(set(x["options"])) == len(x["options"]) for x in english["fields"])
+    assert api("POST", "/api/categories", english, 201)["category"]["fields"] == english["fields"]
+
+
+def test_wine_instructions_name_the_fields():
+    for lang in ("de", "en"):
+        wine = i18n.translate_template(tpl("wine"), lang)
+        asked = ai.scan_fields(wine)
+        assert not {x["key"] for x in asked} & ai.OWNER_FIELDS
+        for field in asked:
+            if field["key"] not in ("kind", "region", "grape"):
+                assert field["label"] in wine["scan_prompt"], field["label"]
+
+
+def test_owner_fields_need_a_whole_word():
+    wine = i18n.translate_template(tpl("wine"), "en")
+    keys = {x["key"] for x in ai.scan_fields({**wine, "scan_prompt": "Operating notes"})}
+    assert "rating" not in keys
+    assert "rating" in {x["key"] for x in ai.scan_fields({**wine, "scan_prompt": "Ratings: from the critics"})}
+
+
+def test_english_answers(chat, tmp_path):
+    chat.lang = "en"
+    wine = next(t for t in chat("GET", "/api/state")["templates"] if t["id"] == "wine")
+    cat = chat("POST", "/api/categories", wine, 201)["category"]
+    assert cat["name"] == "Wine" and cat["scan_prompt"] == prompts.WINE_SCAN_EN
+    item = add(chat, cat, "Weißburgunder", price="1,200.50", format="0,750")
+    assert item["data"] == {"price": 1200.5, "format": 0.75}
+    error = chat("POST", f"/api/categories/{cat['id']}/items", {"name": "", "quantity": 1, "data": {}}, 400)["error"]
+    assert error == "Name is missing"
+    chat.reply = "Try the Weißburgunder."
+    assert chat.say(cat)[1]["content"] == f"Try the [Weißburgunder](item:{item['id']})."
+    system = chat.calls[-1]["system"]
+    assert "Answer in English" in system and "German" not in system and "Quantity: 1 bottle" in system
+    chat.reply = '{"name": "x", "data": {}}'
+    chat("POST", f"/api/categories/{cat['id']}/analyze", {"name": "x"})
+    assert "free text in English" in chat.calls[-1]["messages"][0]["content"]
+    chat.reply = RuntimeError()
+    assert "did not answer" in chat.say(cat)[1]["content"]
+    export = chat.client.get("/api/export?lang=en")
+    assert "collections-" in export.headers["Content-Disposition"]
+    with zipfile.ZipFile(io.BytesIO(export.data)) as archive:
+        table = archive.read("tables/01 Wine.csv").decode("utf-8-sig")
+    assert table.startswith("Name,Quantity,Type,Vintage")
+
+
+def test_german_numbers_keep_the_decimal_comma():
+    assert catalog.coerce("number", "1,200", "de") == 1.2
+    assert catalog.coerce("number", "1,200", "en") == 1200

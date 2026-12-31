@@ -537,12 +537,12 @@ FALSE_WORDS = {"nein", "false", "0", "no"}
 MAX_TEXT = 10_000
 
 
-def _plain(value):
+def _plain(value, lang="de"):
     """Any stored value as text, so a field can change its type."""
     if value is True:
-        return "Ja"
+        return "Ja" if lang == "de" else "Yes"
     if value is False:
-        return "Nein"
+        return "Nein" if lang == "de" else "No"
     if isinstance(value, list):
         return ", ".join(str(v).strip() for v in value)
     if isinstance(value, (str, int, float)):
@@ -550,8 +550,10 @@ def _plain(value):
     raise ValueError("unsupported value")
 
 
-def _number(text):
+def _number(text, lang="de"):
     text = re.sub(r"['’\s]", "", text)
+    if lang == "en" and re.fullmatch(r"[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d*)?", text):
+        text = text.replace(",", "")  # 1,200.50
     if "," in text:
         if "." in text:
             raise ValueError("ambiguous number")
@@ -562,7 +564,7 @@ def _number(text):
     return int(number) if number.is_integer() else number
 
 
-def coerce(type_, value):
+def coerce(type_, value, lang="de"):
     """Normalize a value for a field type.
 
     Returns None for "empty" and raises ValueError when it does not fit.
@@ -573,7 +575,7 @@ def coerce(type_, value):
         parts = value if isinstance(value, list) else _plain(value).split(",")
         tags = list(dict.fromkeys(p for p in (_plain(x) for x in parts) if p))
         return tags[:100] or None
-    text = _plain(value)
+    text = _plain(value, lang)
     if not text:
         return None
     if type_ in ("text", "textarea", "select"):
@@ -587,11 +589,11 @@ def coerce(type_, value):
             return None
         raise ValueError("not a yes/no value")
     if type_ in ("number", "price"):
-        return _number(text)
+        return _number(text, lang)
     if type_ in ("rating", "minstock", "year", "expiry_year"):
         if type_ in ("year", "expiry_year") and ISO_DATE.fullmatch(text):
             text = text[:4]
-        number = _number(text)
+        number = _number(text, lang)
         low, high = {"rating": (0, 5), "minstock": (0, 1_000_000)}.get(type_, (1, 9999))
         if not isinstance(number, int) or not low <= number <= high:
             raise ValueError("out of range")

@@ -1,63 +1,63 @@
 # Collection Tracker
 
+[Deutsch](README.de.md)
+
 <p align="center">
-  <img src="collection-tracker/icon.png" alt="Collection Tracker Logo" width="160">
+  <img src="collection-tracker/icon.png" alt="Collection Tracker logo" width="160">
 </p>
 
-Home-Assistant-Add-on für alles, was sich sammeln oder lagern lässt: Tiefkühler,
-LEGO, Filme, Schallplatten, Bücher, Hausapotheke und eigene Kategorien mit
-eigenen Feldern.
+Home Assistant add-on for everything you collect or store: freezer, LEGO, films,
+records, books, medicine cabinet and your own categories with your own fields.
+In English and German, following the language of Home Assistant.
 
-## Unterschiede zum Wine Tracker
+## Differences to the Wine Tracker
 
-Collection Tracker ist aus dem [Wine Tracker von xenofex7](https://github.com/xenofex7/ha-wine-tracker)
-entstanden. Der Wine Tracker verwaltet einen Weinkeller, Collection Tracker
-beliebige Sammlungen. Verglichen ist mit Version 1.11.0 des Originals.
+Collection Tracker grew out of the [Wine Tracker by xenofex7](https://github.com/xenofex7/ha-wine-tracker).
+The Wine Tracker manages a wine cellar, Collection Tracker any kind of collection.
+Compared with version 1.11.0 of the original.
 
 | | Wine Tracker (xenofex7) | Collection Tracker |
 |---|---|---|
-| Inhalt | nur Wein | beliebig viele eigene Kategorien |
-| Felder | fest vorgegeben | pro Kategorie frei wählbar, 14 Feldtypen |
-| Einstieg | leerer Weinkeller | 30 Vorlagen, alle änderbar, oder eigene Kategorie |
-| Einheit | Flaschen | pro Kategorie (Packung, Set, Flasche …) |
-| Hinweise | Trinkfenster | «Läuft bald ab», «Abgelaufen» und «Nachkaufen» |
-| KI-Fotoerkennung | Weinetikett | füllt die Felder der jeweiligen Kategorie aus, mit eigenen Anweisungen |
-| KI-Assistent | Sommelier für Wein | ein Assistent pro Kategorie, mit eigenen Anweisungen |
-| Statistik | auf Wein zugeschnitten | richtet sich nach den Feldern der Kategorie |
-| Ansichten | Karten, Liste, Raster, Tabelle | Karten, Liste, Tabelle |
-| Standarddesign | «Noir», dunkel mit Rosé-Akzent | «Modern» in Graphit, Weiss und Mint |
-| Sprachen | sieben | nur Deutsch (Schweizer Schreibung) |
-| Port im Heimnetz | 5050 offen | standardmässig geschlossen, Zugriff über Home Assistant |
-| Daten | `/share/wine-tracker` | `/share/collection-tracker` |
+| Content | wine only | any number of your own categories |
+| Fields | fixed | freely chosen per category, 14 field types |
+| Start | empty wine cellar | 30 templates, all editable, or a custom category |
+| Unit | bottles | per category (pack, set, bottle …) |
+| Alerts | drinking window | «Expiring soon», «Expired» and «Restock» |
+| AI photo recognition | wine label | fills in the fields of the category, with your own instructions |
+| AI assistant | sommelier for wine | one assistant per category, with your own instructions |
+| Statistics | tailored to wine | based on the fields of the category |
+| Views | cards, list, grid, table | cards, list, table |
+| Default design | «Noir», dark with a rosé accent | «Modern» in graphite, white and mint |
+| Languages | seven | English and German, follows Home Assistant |
+| Port in the home network | 5050 open | closed by default, access through Home Assistant |
+| Data | `/share/wine-tracker` | `/share/collection-tracker` |
 
-**Das kann nur der Wine Tracker:** Vivino-Suche, Reifekurve als Grafik, Globus der
-Weinregionen, gespeicherte Filter, Betrieb als eigenständiger Docker-Container
-mit Logins.
+**Only the Wine Tracker has:** Vivino search, maturity curve as a chart, globe of wine
+regions, saved filters, and it runs as a standalone Docker container with logins.
 
-**Übernommen:** die Anbindung der KI-Anbieter, die KI-Vorgaben für Wein,
-das Prinzip des Sommeliers und die Farbschemas.
+**Taken over:** the connection to the AI providers, the AI instructions for wine, the
+idea of the sommelier and the colour schemes.
 
-Beide Add-ons laufen nebeneinander und teilen keine Daten. Weine aus dem Wine
-Tracker lassen sich nicht importieren.
+Both add-ons run side by side and share no data. Wines from the Wine Tracker cannot
+be imported.
 
 ## Installation
 
-1. In Home Assistant den **Add-on Store** öffnen
-2. Oben rechts **⋮ → Repositories** wählen
-3. `https://github.com/padrich/collection-tracker` hinzufügen
-4. **Collection Tracker** installieren und starten
+1. Open the **Add-on Store** in Home Assistant
+2. Choose **⋮ → Repositories** at the top right
+3. Add `https://github.com/padrich/collection-tracker`
+4. Install and start **Collection Tracker**
 
-Die App erscheint in der Seitenleiste unter **Sammlungen**. Bedienung, Sensoren
-und Datensicherung stehen in der [Anleitung](collection-tracker/DOCS.md).
+The app appears in the sidebar as **Collection Tracker**. Usage, sensors and backups
+are described in the [documentation](collection-tracker/DOCS.md).
 
-## Was sonst in diesem Repository liegt
+## What else is in this repository
 
-Das Repository ist aus dem Wine Tracker hervorgegangen und enthält ihn weiterhin,
-unter [`wine-tracker/`](wine-tracker/) in einer angepassten Fassung. Sie kann
-zusätzlich mehrere Etikettenfotos auf einmal auswerten und nutzt ebenfalls das
-Design «Modern». Das Original und seine Dokumentation gibt es bei
-[xenofex7](https://github.com/xenofex7/ha-wine-tracker).
+The repository grew out of the Wine Tracker and still contains it, in an adapted
+version under [`wine-tracker/`](wine-tracker/). That version can also evaluate several
+label photos at once and uses the «Modern» design as well. The original and its
+documentation are at [xenofex7](https://github.com/xenofex7/ha-wine-tracker).
 
-## Lizenz
+## License
 
-MIT, siehe [LICENSE](LICENSE). Wine Tracker: Copyright (c) 2026 xenofex7.
+MIT, see [LICENSE](LICENSE). Wine Tracker: Copyright (c) 2026 xenofex7.

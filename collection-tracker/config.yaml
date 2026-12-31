@@ -1,6 +1,6 @@
 name: "Collection Tracker"
-description: "Inventar für beliebige Sammlungen mit eigenen Kategorien und Feldern. Ableger des Wine Trackers von xenofex7, der nur Wein verwaltet."
-version: "1.1.2"
+description: "Inventory for any kind of collection, with your own categories and fields. In English and German. Based on the Wine Tracker by xenofex7, which manages wine only."
+version: "1.2.0"
 slug: "collection_tracker"
 url: "https://github.com/padrich/collection-tracker"
 init: false
@@ -14,11 +14,11 @@ boot: auto
 ports:
   5050/tcp: null
 ports_description:
-  5050/tcp: "Direkter Zugriff ohne Anmeldung (leer lassen = nur über Home Assistant)"
+  5050/tcp: "Direct access without login (leave empty = only through Home Assistant)"
 ingress: true
 ingress_port: 5050
 panel_icon: mdi:archive-search
-panel_title: "Sammlungen"
+panel_title: "Collection Tracker"
 options:
   currency: "CHF"
   ai_provider: "none"
