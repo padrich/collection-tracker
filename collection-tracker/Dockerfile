@@ -2,7 +2,7 @@ ARG BUILD_FROM
 FROM $BUILD_FROM
 
 # Install Python + pip deps
-RUN apk add --no-cache python3 py3-pip py3-pillow ca-certificates \
+RUN apk add --no-cache python3 py3-pip py3-pillow ca-certificates tzdata \
     && update-ca-certificates
 COPY requirements.txt /tmp/requirements.txt
 RUN pip3 install --no-cache-dir --break-system-packages -r /tmp/requirements.txt \

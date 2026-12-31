@@ -24,7 +24,7 @@ import ai
 import prompts
 from catalog import CATEGORY_ICONS, FIELD_TYPES, TEMPLATES, coerce, item_status
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 OPTIONS_PATH = os.environ.get("OPTIONS_PATH", "/data/options.json")
 DATA_DIR = os.environ.get("DATA_DIR") or (
     "/share/collection-tracker" if os.path.isdir("/share")

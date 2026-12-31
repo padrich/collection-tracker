@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- Uhrzeiten und Tageswechsel richten sich nach der Zeitzone von Home Assistant statt nach der Weltzeit.
+
 ## 1.1.0
 
 - **Assistent pro Kategorie**, nach dem Vorbild des Sommeliers im Wine Tracker: beantwortet Fragen zu deinen Einträgen, erkennt Fotos und schlägt vor, Einträge hinzuzufügen, zu ändern oder zu löschen. Gespeichert wird erst nach deiner Bestätigung.
