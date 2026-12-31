@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Collection Tracker">
+  <!-- Offene Kiste mit drei verschiedenen Sammelstücken: Buch, Platte, Baustein -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#161b22"/>
+  <g transform="rotate(-9 82 100)">
+    <rect x="58" y="48" width="46" height="110" rx="8" fill="#b7a8ff"/>
+    <rect x="69" y="66" width="24" height="9" rx="4.5" fill="#161b22"/>
+  </g>
+  <circle cx="132" cy="92" r="42" fill="#ffb84d" stroke="#161b22" stroke-width="7"/>
+  <circle cx="132" cy="92" r="11" fill="#161b22"/>
+  <g fill="#5cb8ff">
+    <rect x="166" y="82" width="15" height="16" rx="4"/>
+    <rect x="189" y="82" width="15" height="16" rx="4"/>
+    <rect x="157" y="93" width="56" height="60" rx="8" stroke="#161b22" stroke-width="7" paint-order="stroke"/>
+  </g>
+  <path d="M40 126h176a10 10 0 0 1 10 12l-13 62a20 20 0 0 1-20 16H63a20 20 0 0 1-20-16L30 138a10 10 0 0 1 10-12z" fill="#3dd6b0" stroke="#161b22" stroke-width="7" paint-order="stroke"/>
+  <rect x="98" y="154" width="60" height="16" rx="8" fill="#161b22"/>
+</svg>

@@ -1,8 +1,8 @@
 name: "Collection Tracker"
-description: "Inventar für alles: Tiefkühler, LEGO, Filme, Musik, Bücher und eigene Kategorien"
-version: "1.0.0"
+description: "Inventar für beliebige Sammlungen mit eigenen Kategorien und Feldern. Ableger des Wine Trackers von xenofex7, der nur Wein verwaltet."
+version: "1.0.1"
 slug: "collection_tracker"
-url: "https://github.com/padrich/ha-wine-tracker"
+url: "https://github.com/padrich/collection-tracker"
 init: false
 arch:
   - aarch64
