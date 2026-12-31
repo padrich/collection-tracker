@@ -6,6 +6,7 @@ The tests fail when a text has neither a translation nor an entry in SAME.
 import copy
 
 import prompts
+from scan_prompts import scan_text
 
 
 def pick_language(*candidates):
@@ -284,4 +285,5 @@ def translate_template(template, lang):
     for field in out["fields"]:
         field["label"], field["unit"] = t(field["label"]), t(field["unit"])
         field["options"] = [t(o) for o in field["options"]]
+    out["scan_prompt"] = scan_text(out["id"], out["name_label"], out["fields"], lang) or out["scan_prompt"]
     return out

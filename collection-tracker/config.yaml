@@ -1,6 +1,6 @@
 name: "Collection Tracker"
 description: "Inventory for any kind of collection, with your own categories and fields. In English and German. Based on the Wine Tracker by xenofex7, which manages wine only."
-version: "1.2.0"
+version: "1.3.0"
 slug: "collection_tracker"
 url: "https://github.com/padrich/collection-tracker"
 init: false

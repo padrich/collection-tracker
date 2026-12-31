@@ -8,6 +8,7 @@ from datetime import date
 from urllib.parse import urlparse
 
 import prompts
+from scan_prompts import scan_text
 
 FIELD_TYPES = {
     "text": "Text",
@@ -91,7 +92,7 @@ def template(id, group, name, icon, color, units, name_label, fields, warn_days=
     return {"id": id, "group": group, "name": name, "icon": icon, "color": color,
             "unit_one": units[0], "unit_many": units[1], "name_label": name_label,
             "warn_days": warn_days, "description": description, "fields": fields,
-            "scan_prompt": scan_prompt, "chat_prompt": chat_prompt}
+            "scan_prompt": scan_prompt or scan_text(id, name_label, fields, "de"), "chat_prompt": chat_prompt}
 
 
 FOOD, MEDIA, GAMES, COLLECT, HOME = (

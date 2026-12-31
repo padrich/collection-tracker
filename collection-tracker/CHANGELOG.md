@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- **AI instructions for adding items in all 30 templates**, in English and German. New categories get them automatically. For categories you already have: **Edit category → AI instructions → Insert suggestion**.
+- Details only you can know (such as condition, status, who it belongs to, or when you froze, read or last played something) are only filled in by the AI if the instructions mention the field.
+- Without a photo, the AI no longer fills in what can only be read from the item, such as ISBN, barcode or best-before date. It no longer invents web links.
+
+*Deutsch: Alle 30 Vorlagen bringen KI-Anweisungen für das Erfassen mit. Bei bestehenden Kategorien über «Vorschlag einsetzen» übernehmen.*
+
 ## 1.2.0
 
 - **English and German.** The app follows the language of Home Assistant: German if Home Assistant is set to German, English otherwise. This covers the interface, templates, messages, add-on settings, CSV export and the answers of the AI.

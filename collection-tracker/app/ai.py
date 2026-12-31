@@ -145,8 +145,14 @@ def is_configured(opts):
 
 # Facts about the owner's copy. No photo shows them, and small models invent them
 # when asked. They are only requested if the category's instructions name them.
-OWNER_FIELDS = {"purchased_on", "purchased_at", "location", "rating", "lent_to", "min_stock", "price",
-                "value", "opened_on"}
+OWNER_FIELDS = set("""purchased_on purchased_at location rating lent_to min_stock price value opened_on
+frozen_on homemade seen read read_on ripped cleaned_on status complete missing playtime last_played finished_on
+last_service next_service warranty_until receipt insured papers certificate ip person owner from decision stored_on
+fertilized_on repotted_on repot_due dried_on fill_level condition media_condition sleeve_condition""".split())
+
+# Can only be read from the item itself, so they are not requested without a photo.
+PHOTO_FIELDS = set("""ean isbn serial catalog_no reference article_no code best_before valid_until roasted_on
+status box manual foil grading grade box_no remaining pot_size""".split())
 
 FORMATS = {
     "text": "short text", "textarea": "text", "number": "plain number without unit",
@@ -169,15 +175,24 @@ def field_spec(field):
 
 
 def names(text, label):
-    """Whether a text mentions a label at the start of a word ("rating" but not "operating")."""
-    return re.search(r"(?<!\w)" + re.escape(label.casefold()), text) is not None
+    """Whether a text mentions a label, also in the plural ("ratings", but not "operating")."""
+    return re.search(rf"(?<!\w){re.escape(label.casefold())}\w{{0,2}}(?!\w)", text) is not None
 
 
-def scan_fields(category):
-    """The visible fields a photo can answer."""
-    wanted = category["scan_prompt"].casefold()
+def scan_fields(category, has_image=True):
+    """The visible fields the AI can answer. Web links only on request, as models invent them."""
+    text = category["scan_prompt"].casefold()
+    labels = [x["label"].casefold() for x in category["fields"]]
+
+    def wanted(label):
+        rest = text
+        for other in labels:  # "Age rating" does not ask for "Rating"
+            if label.casefold() in other and label.casefold() != other:
+                rest = rest.replace(other, "")
+        return names(rest, label)
     return [x for x in category["fields"] if not x["hidden"]
-            and (x["key"] not in OWNER_FIELDS or names(wanted, x["label"]))]
+            and (has_image or x["key"] not in PHOTO_FIELDS)
+            and (x["key"] not in OWNER_FIELDS and x["type"] != "url" or wanted(x["label"]))]
 
 
 FREE_TEXT = {"de": 'German (Swiss spelling, "ss" instead of "ß")', "en": "English"}
@@ -245,7 +260,7 @@ def parse_answer(raw, fields, lang="de"):
 
 
 def analyze(opts, category, image_b64=None, media_type=None, known=None, lang="de"):
-    fields = scan_fields(category)
+    fields = scan_fields(category, bool(image_b64))
     prompt = build_prompt(category, fields, known, bool(image_b64), lang)
     raw = _call_ai(opts["ai_provider"], [{"role": "user", "content": prompt}], None, opts,
                    image_b64=image_b64, media_type=media_type, timeout=280)

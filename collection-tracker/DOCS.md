@@ -36,13 +36,13 @@ Enter the provider and key on the configuration page of the add-on. Under
 **Edit category → AI instructions** you define per category:
 
 - **When adding items:** sent along with «Fill in with AI». Mention the fields by
-  name and describe what belongs in them. Purchase price, purchase date, place of
-  purchase, current value, location, rating, minimum stock, «Opened on» and
-  «Lent to» are only filled in if you mention them here.
+  name and describe what belongs in them. Details a photo cannot show, such as
+  purchase price, location, rating, condition, status or «Lent to», are only filled
+  in if you mention the field here.
 - **For the assistant:** how it answers. Empty = default.
 
-«Insert suggestion» loads the text of the template with the same name, for example
-for wine.
+Every template comes with instructions for adding items. «Insert suggestion» loads
+them into an existing category with the same name as the template.
 
 The **assistant** knows the items of one category at a time. The options of a field
 decide whether it receives that field («Share with the assistant»). It can suggest
@@ -115,12 +115,13 @@ Anbieter und Schlüssel trägst du auf der Konfigurationsseite des Add-ons ein.
 Unter **Kategorie anpassen → KI-Anweisungen** bestimmst du pro Kategorie:
 
 - **Beim Erfassen:** wird bei «Mit KI ausfüllen» mitgegeben. Nenne die Felder beim
-  Namen und beschreibe, was hinein soll. Kaufpreis, Kaufdatum, Kaufort, aktueller
-  Wert, Lagerort, Bewertung, Mindestbestand, «Geöffnet am» und «Verliehen an»
-  füllt die KI nur aus, wenn du sie hier erwähnst.
+  Namen und beschreibe, was hinein soll. Was ein Foto nicht zeigen kann, zum Beispiel
+  Kaufpreis, Lagerort, Bewertung, Zustand, Status oder «Verliehen an», füllt die KI
+  nur aus, wenn du das Feld hier erwähnst.
 - **Für den Assistenten:** wie er antwortet. Leer = Standard.
 
-«Vorschlag einsetzen» holt den Text der gleichnamigen Vorlage, zum Beispiel für Wein.
+Jede Vorlage bringt Anweisungen für das Erfassen mit. «Vorschlag einsetzen» holt sie
+in eine bestehende Kategorie, die gleich heisst wie die Vorlage.
 
 Der **Assistent** kennt jeweils die Einträge einer Kategorie. Bei den Optionen eines
 Felds legst du fest, ob er es erhält («Dem Assistenten mitgeben»). Er kann

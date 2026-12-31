@@ -304,7 +304,7 @@ def chat(api, monkeypatch, tmp_path):
 
 
 def test_prompts_are_stored_per_category(api):
-    wine, cds = make(api, "wine"), make(api, "cds")
+    wine, cds = make(api, "wine"), make(api, "cds", scan_prompt="")
     assert "0.75" in wine["scan_prompt"] and "Sommelier" in wine["chat_prompt"]
     assert cds["scan_prompt"] == cds["chat_prompt"] == ""
     url = f"/api/categories/{wine['id']}"
@@ -496,7 +496,7 @@ def test_language_choice(tags, want):
 def test_every_text_has_an_english_version():
     texts = set(catalog.FIELD_TYPES.values())
     for t in catalog.TEMPLATES:
-        texts |= {t["group"], t["name"], t["name_label"], t["description"], t["scan_prompt"], t["chat_prompt"]}
+        texts |= {t["group"], t["name"], t["name_label"], t["description"], t["chat_prompt"]}
         texts |= {x for field in t["fields"] for x in (field["label"], field["unit"], *field["options"])}
     texts |= set(re.findall(r'\b(?:say|tr)\("([^"]+)"', source("app.py") + source("ai.py")))
     assert not {x for x in texts if x and x not in i18n.EN and x not in i18n.SAME}
@@ -524,6 +524,25 @@ def test_wine_instructions_name_the_fields():
         for field in asked:
             if field["key"] not in ("kind", "region", "grape"):
                 assert field["label"] in wine["scan_prompt"], field["label"]
+
+
+@pytest.mark.parametrize("lang", ["de", "en"])
+@pytest.mark.parametrize("t", catalog.TEMPLATES, ids=lambda t: t["id"])
+def test_every_template_has_scan_instructions(t, lang):
+    t = i18n.translate_template(t, lang)
+    text = t["scan_prompt"]
+    assert text.count("\n- ") >= 5 or t["id"] == "storage"
+    assert f"\n- {t['name_label']}: " in text and len(text) < prompts.MAX_PROMPT
+    assert ("Das Foto" in text) == (lang == "de")
+    # Owner facts are only asked for where a line of the instructions covers them.
+    for field in ai.scan_fields(t):
+        assert field["key"] not in ai.OWNER_FIELDS or f"\n- {field['label']}: " in text, field["label"]
+
+
+def test_printed_details_need_a_photo():
+    keys = {n: {x["key"] for x in ai.scan_fields(tpl("lego"), n)} for n in (True, False)}
+    assert keys[True] - keys[False] == {"status", "box", "manual"} and "link" not in keys[True]
+    assert "set_no" in keys[False]
 
 
 def test_owner_fields_need_a_whole_word():
