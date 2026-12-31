@@ -13,4 +13,5 @@ WORKDIR /app
 COPY app/ /app/
 
 EXPOSE 5050
-CMD ["python3", "app.py"]
+# The base image starts CMD without the container environment, so TZ would be missing.
+CMD ["/command/with-contenv", "python3", "app.py"]

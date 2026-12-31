@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.1
+## 1.1.2
 
 - Uhrzeiten und Tageswechsel richten sich nach der Zeitzone von Home Assistant statt nach der Weltzeit.
 
