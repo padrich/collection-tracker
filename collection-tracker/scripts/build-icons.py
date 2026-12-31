@@ -17,7 +17,7 @@ UI_ICONS = """
 arrow-left arrow-down arrow-up calendar-range check chevron-down chevron-right copy
 download ellipsis-vertical external-link eye eye-off history info layout-grid list
 list-filter loader-circle map-pin minus pencil plus search settings sparkles
-table trash-2 triangle-alert upload chart-column user x image
+message-circle send table trash-2 triangle-alert upload chart-column user x image
 """.split()
 
 base = runpy.run_path(str(ADDON.parent / "scripts" / "build-icons.py"))

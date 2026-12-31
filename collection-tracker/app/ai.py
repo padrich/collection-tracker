@@ -1,8 +1,10 @@
 """AI photo recognition: provider calls (ported from Wine Tracker) and the
 category-driven prompt."""
 import json
+import re
 from datetime import date
 
+import prompts
 from catalog import coerce
 
 _AI_OPENAI_COMPAT = {
@@ -60,6 +62,12 @@ def _call_ai_anthropic(messages, system_prompt, opts, image_b64, media_type, tim
     return "".join(block.text for block in message.content if block.type == "text")
 
 
+def _ollama_context(messages):
+    """Ollama silently cuts prompts beyond its small default context, so size it to fit."""
+    needed = sum(len(m["content"]) for m in messages) // 3 + 3000  # photo and answer
+    return next((n for n in (4096, 8192, 16384) if n >= needed), 32768)
+
+
 def _call_ai_ollama(messages, system_prompt, opts, image_b64, media_type, timeout=None):
     """Call a local Ollama API with chat-shaped messages and an optional image."""
     import requests as req
@@ -72,7 +80,8 @@ def _call_ai_ollama(messages, system_prompt, opts, image_b64, media_type, timeou
         messages = [{"role": "system", "content": system_prompt}] + messages
     response = req.post(
         f"{host}/api/chat",
-        json={"model": model, "messages": messages, "stream": False},
+        json={"model": model, "messages": messages, "stream": False,
+              "options": {"num_ctx": _ollama_context(messages)}},
         timeout=timeout or 120,
     )
     response.raise_for_status()
@@ -133,30 +142,78 @@ def is_configured(opts):
     return bool(cfg and opts.get(cfg["key_opt"]))
 
 
-def build_prompt(category, fields):
-    spec = []
-    for field in fields:
-        line = {"key": field["key"], "label": field["label"], "type": field["type"]}
-        if field["options"]:
-            line["options"] = field["options"]
-        if field["unit"]:
-            line["unit"] = field["unit"]
-        spec.append(line)
-    return f"""The photo shows an item for the collection "{category['name']}".
-Identify it and fill in the fields below. Today is {date.today().isoformat()}.
+# Facts about the owner's copy. No photo shows them, and small models invent them
+# when asked. They are only requested if the category's instructions name them.
+OWNER_FIELDS = {"purchased_on", "purchased_at", "location", "rating", "lent_to", "min_stock", "price",
+                "value", "opened_on"}
 
-Fields:
-{json.dumps(spec, ensure_ascii=False, indent=1)}
+FORMATS = {
+    "text": "short text", "textarea": "text", "number": "plain number without unit",
+    "price": "plain number without currency", "select": "exactly one of the options",
+    "tags": "list of short strings", "bool": "true or false", "rating": "whole number from 1 to 5",
+    "date": "YYYY-MM-DD", "expiry": "YYYY-MM-DD", "year": "4-digit number", "expiry_year": "4-digit number",
+    "minstock": "whole number", "url": "web address",
+}
 
-Rules:
+
+def field_spec(field):
+    spec = {"key": field["key"], "label": field["label"], "format": FORMATS[field["type"]]}
+    if field["options"]:
+        spec["options"] = field["options"]
+    if field["unit"]:
+        spec["unit"] = field["unit"]
+        if field["type"] == "number":
+            spec["format"] = f"plain number in the unit \"{field['unit']}\", converted if necessary"
+    return spec
+
+
+def scan_fields(category):
+    """The visible fields a photo can answer."""
+    wanted = category["scan_prompt"].casefold()
+    return [x for x in category["fields"] if not x["hidden"]
+            and (x["key"] not in OWNER_FIELDS or x["label"].casefold() in wanted)]
+
+
+def build_prompt(category, fields, known=None, has_image=True):
+    task = (f"The photo shows an item for the collection \"{category['name']}\"." if has_image else
+            f"The user adds an item to the collection \"{category['name']}\", without a photo.")
+    parts = [f"{task}\nIdentify it and fill in the fields below. Today is {date.today().isoformat()}.",
+             "Fields:\n" + "\n".join(json.dumps(field_spec(x), ensure_ascii=False) for x in fields)]
+    if known:
+        parts.append("The user already entered this. Treat it as correct:\n"
+                     + json.dumps(known, ensure_ascii=False))
+    parts.append(f"""General rules:
 - Return ONLY a JSON object: {{"name": "<{category['name_label']}>", "data": {{"<key>": <value>}}}}
+- Copy names and numbers exactly as printed.
 - Use what is visible, plus facts you reliably know about exactly this item.
-- Leave out every field you are not sure about. Never guess prices, dates, codes,
-  storage locations, condition or personal opinions.
-- select: exactly one of the options. tags: a list of short strings.
-- date and expiry: YYYY-MM-DD. year and expiry_year: a number. bool: true or false.
-- number and price: a plain number in the given unit, without the unit.
-- Write free text in German (Swiss spelling, "ss" instead of "ß"); keep proper names as they are."""
+- Leave out every field you are not sure about. Never guess prices, dates, codes or condition.
+- Write free text in German (Swiss spelling, "ss" instead of "ß"); keep proper names as they are.""")
+    if category["scan_prompt"]:
+        parts.append("Instructions for this collection. They take precedence over the general rules, "
+                     "also where they ask for estimates:\n" + category["scan_prompt"])
+    return "\n\n".join(parts)
+
+
+def swiss(text):
+    return text.replace("ß", "ss")
+
+
+def clean_value(field, value):
+    """Fit a value from the model to the field; None if it does not fit."""
+    if field["type"] == "number" and isinstance(value, str) and field["unit"]:
+        value = value.strip().removesuffix(field["unit"]).strip()
+    try:
+        value = coerce(field["type"], value)
+    except ValueError:
+        return None
+    if field["type"] == "select" and value not in field["options"]:
+        return None
+    if field["type"] == "textarea" and value:
+        return swiss(value)
+    if field["type"] == "tags" and value:
+        # The form separates tags with commas, so none may stay inside a tag.
+        return [re.sub(r",\s*", "/", x) for x in value]
+    return value
 
 
 def parse_answer(raw, fields):
@@ -170,20 +227,150 @@ def parse_answer(raw, fields):
         values = {}
     data = {}
     for field in fields:
-        try:
-            value = coerce(field["type"], values.get(field["key"]))
-        except ValueError:
-            continue
-        if field["type"] == "select" and value not in field["options"]:
-            continue
+        value = clean_value(field, values.get(field["key"]))
         if value is not None:
             data[field["key"]] = value
     name = answer.get("name")
     return (name.strip()[:300] if isinstance(name, str) else ""), data
 
 
-def analyze(opts, category, fields, image_b64, media_type):
-    prompt = build_prompt(category, fields)
+def analyze(opts, category, image_b64=None, media_type=None, known=None):
+    fields = scan_fields(category)
+    prompt = build_prompt(category, fields, known, bool(image_b64))
     raw = _call_ai(opts["ai_provider"], [{"role": "user", "content": prompt}], None, opts,
-                   image_b64=image_b64, media_type=media_type, timeout=180)
+                   image_b64=image_b64, media_type=media_type, timeout=280)
     return parse_answer(raw or "", fields)
+
+
+# ── Assistant ────────────────────────────────────────────────────────────────
+
+MAX_LIST_CHARS = 50_000
+
+
+def _plain(field, value):
+    if value is True:
+        return "ja"
+    text = ", ".join(value) if isinstance(value, list) else str(value)
+    text = " ".join(text.split())[:300]
+    return f"{text} {field['unit']}" if field["unit"] else text
+
+
+def collection_text(category, items, question=""):
+    """The items as one line each. Long lists keep the best matches for the question."""
+    fields = [x for x in category["fields"] if not x["hidden"] and x.get("chat", True)]
+    words = {w for w in re.findall(r"\w{3,}", question.casefold())}
+    stock, used_up = [], []
+    for item in items:
+        if not item["quantity"]:
+            used_up.append(f"- [ID:{item['id']}] {item['name']}")
+            continue
+        unit = category["unit_one"] if item["quantity"] == 1 else category["unit_many"]
+        parts = [f"- [ID:{item['id']}] {item['name']}", f"Menge: {item['quantity']} {unit}"]
+        parts += [f"{x['label']}: {_plain(x, item['data'][x['key']])}" for x in fields if x["key"] in item["data"]]
+        stock.append(" | ".join(parts))
+    total = sum(map(len, stock)) + sum(map(len, used_up))
+    note = ""
+    if total > MAX_LIST_CHARS:
+        kept, size = [], 0
+        for line in sorted(stock, key=lambda x: -sum(w in x.casefold() for w in words)):
+            size += len(line)
+            if size > MAX_LIST_CHARS:
+                break
+            kept.append(line)
+        note = (f"\n(The list is too long: only {len(kept)} of {len(stock)} entries in stock are shown, those that "
+                "match the question best. Say so if it matters for the answer.)")
+        stock, used_up = kept, []
+    text = "\n".join(stock) or "(empty)"
+    if used_up:
+        text += "\n\nUsed up (quantity 0, not in stock):\n" + "\n".join(used_up)
+    # Nothing in the data may close the block early.
+    return text.replace("</collection", "< /collection") + note
+
+
+def chat_system_prompt(category, items, photos=0, attached=False, question=""):
+    in_stock = sum(1 for i in items if i["quantity"])
+    parts = [
+        category["chat_prompt"] or prompts.DEFAULT_CHAT,
+        'Answer in German with Swiss spelling: always "ss", never "ß". Do not write in dialect. Address the user with "du".',
+        f"Today's date is {date.today().isoformat()}.",
+        f"The collection \"{category['name']}\" has {in_stock} entries in stock:\n<collection>\n"
+        f"{collection_text(category, items, question)}\n</collection>",
+        prompts.CHAT_RULES,
+        "Keys for \"data\" in this collection:\n" + "\n".join(
+            json.dumps(field_spec(x), ensure_ascii=False) for x in category["fields"] if not x["hidden"]),
+    ]
+    if photos:
+        parts.append(f"Photos uploaded in this conversation: {photos}, numbered 1 to {photos} in order. "
+                     + ("The newest one is attached." if attached else "None is attached now."))
+    return "\n\n".join(parts)
+
+
+ACTION_TAG = re.compile(r"\[(ADD|EDIT|DELETE)_ITEM\]")
+ACTION_BLOCK = re.compile(r"\[(ADD|EDIT|DELETE)_ITEM\](.*?)(?:\[/\1_ITEM\]|$)", re.DOTALL)
+ITEM_LINK = re.compile(r"\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(item:(\d+)\)")
+
+
+def split_action(text):
+    """(visible text, action or None, its JSON object or None if unreadable)."""
+    block = ACTION_BLOCK.search(text)
+    if not block:
+        return text.strip(), None, None
+    shown = re.sub(r"```\w*\s*$", "", text[:block.start()]).strip()
+    body, data = block.group(2), None
+    try:
+        data = json.loads(body[body.find("{"):body.rfind("}") + 1])
+    except ValueError:
+        pass
+    return shown, block.group(1).lower(), data if isinstance(data, dict) else None
+
+
+def tidy_reply(text, items):
+    """Remove leftovers of the list format and make sure items are linked correctly."""
+    ids = {i["id"] for i in items}
+    text = ITEM_LINK.sub(lambda m: m.group(0) if int(m.group(2)) in ids else m.group(1), swiss(text))
+    text = re.sub(r"\s*\[ID:\s*\d+\]", "", text).strip()
+    # Small models rarely write the links. Add them where a name is unambiguous.
+    names = {}
+    for item in items:
+        names.setdefault(swiss(item["name"]).casefold(), []).append(item["id"])
+    linked = {int(m.group(2)) for m in ITEM_LINK.finditer(text)}
+    unique = {n: found[0] for n, found in names.items() if len(found) == 1 and len(n) >= 4}
+    if not unique:
+        return text
+    pattern = re.compile(r"\[[^\]]*\]\([^)]*\)|(?<!\w)(" + "|".join(
+        re.escape(n) for n in sorted(unique, key=len, reverse=True)) + r")(?!\w)", re.IGNORECASE)
+
+    def link(match):
+        item_id = unique.get((match.group(1) or "").casefold())
+        if item_id is None or item_id in linked:
+            return match.group(0)
+        linked.add(item_id)
+        return f"[{match.group(1)}](item:{item_id})"
+    return pattern.sub(link, text)
+
+
+def action_data(category, raw):
+    """The usable field values of an action. None means: clear the field."""
+    values = dict(raw.get("data")) if isinstance(raw.get("data"), dict) else {}
+    # Small models put fields next to "data" or use the label as key.
+    values = {**{k: v for k, v in raw.items() if k not in ("id", "name", "quantity", "data", "image_index")}, **values}
+    data = {}
+    for field in category["fields"]:
+        if field["hidden"]:
+            continue
+        key = next((k for k in (field["key"], field["label"]) if k in values), None)
+        if key is None:
+            continue
+        value = clean_value(field, values[key])
+        if value is not None or values[key] in (None, ""):
+            data[field["key"]] = value
+    return data
+
+
+def chat(opts, system_prompt, messages, image_b64=None, media_type=None):
+    provider = opts["ai_provider"]
+    if opts.get("chat_model"):
+        key = f"{provider}_model"
+        opts = {**opts, key: opts["chat_model"]}
+    return _call_ai(provider, messages, system_prompt, opts,
+                    image_b64=image_b64, media_type=media_type, timeout=600) or ""

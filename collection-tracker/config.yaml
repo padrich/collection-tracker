@@ -1,6 +1,6 @@
 name: "Collection Tracker"
 description: "Inventar für beliebige Sammlungen mit eigenen Kategorien und Feldern. Ableger des Wine Trackers von xenofex7, der nur Wein verwaltet."
-version: "1.0.1"
+version: "1.1.0"
 slug: "collection_tracker"
 url: "https://github.com/padrich/collection-tracker"
 init: false
@@ -40,5 +40,6 @@ schema:
   openai_compatible_base_url: str?
   openai_compatible_api_key: password?
   openai_compatible_model: str?
+  chat_model: str?
 map:
   - share:rw

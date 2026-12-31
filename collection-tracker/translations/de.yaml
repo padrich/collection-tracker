@@ -8,3 +8,6 @@ configuration:
       Optional. Damit füllt die App nach einem Foto die Felder aus. Für den
       gewählten Anbieter brauchst du unten den passenden Schlüssel (bei Ollama
       die Adresse). Modell leer lassen = Standardmodell.
+  chat_model:
+    name: Modell für den Assistenten
+    description: Optional. Leer lassen = gleiches Modell wie für die Fotoerkennung.

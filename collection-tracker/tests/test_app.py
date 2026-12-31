@@ -275,3 +275,201 @@ def test_ai_answer_is_checked(api, monkeypatch, tmp_path):
     assert "Set-Nummer" in seen["prompt"] and seen["media"] == "image/jpeg"
     monkeypatch.setattr(ai, "_call_ai", lambda *a, **k: "keine Ahnung")
     api("POST", path, {"image": name}, 502)
+
+
+# ── Instructions per category and assistant ─────────────────────────────────
+
+@pytest.fixture
+def chat(api, monkeypatch, tmp_path):
+    """An Api with AI switched on; `chat.reply` is what the model answers next."""
+    (tmp_path / "options.json").write_text('{"ai_provider": "ollama", "ollama_host": "http://x"}')
+    monkeypatch.setattr(ct, "run_in_background", lambda fn, *args: fn(*args))
+    api.calls, api.reply = [], "Hallo"
+
+    def fake(provider, messages, system_prompt, opts, **kw):
+        api.calls.append({"messages": messages, "system": system_prompt, "opts": opts, **kw})
+        if isinstance(api.reply, Exception):
+            raise api.reply
+        return api.reply
+    monkeypatch.setattr(ai, "_call_ai", fake)
+
+    def say(cat, message="Hallo?", **kw):
+        chat_id = api("POST", f"/api/categories/{cat['id']}/chat", {"message": message, **kw}, 201)["chat_id"]
+        return chat_id, api("GET", f"/api/chats/{chat_id}")["messages"][-1]
+    api.say = say
+    return api
+
+
+def test_prompts_are_stored_per_category(api):
+    wine, cds = make(api, "wine"), make(api, "cds")
+    assert "0.75" in wine["scan_prompt"] and "Sommelier" in wine["chat_prompt"]
+    assert cds["scan_prompt"] == cds["chat_prompt"] == ""
+    url = f"/api/categories/{wine['id']}"
+    assert api("PUT", url, {**wine, "scan_prompt": " Nur Name "})["category"]["scan_prompt"] == "Nur Name"
+    # A client that does not know the prompts must not wipe them.
+    old = {k: v for k, v in wine.items() if k not in ct.PROMPT_KEYS}
+    assert api("PUT", url, old)["category"]["scan_prompt"] == "Nur Name"
+    api("PUT", url, {**wine, "chat_prompt": "x" * 8001}, 400)
+
+
+def test_database_of_version_1_0_is_upgraded(api, tmp_path):
+    cat = make(api)
+    db = ct.connect()
+    for column in ct.PROMPT_KEYS:
+        db.execute(f"ALTER TABLE categories DROP COLUMN {column}")
+    db.execute("DROP TABLE chat_messages")
+    db.commit(), db.close()
+    ct.init_db()
+    got = api("GET", "/api/state")["categories"][0]
+    assert (got["name"], got["scan_prompt"], got["chat_prompt"]) == (cat["name"], "", "")
+
+
+def test_scan_uses_instructions_and_skips_owner_fields(chat):
+    cat = make(chat, "wine")
+    path = f"/api/categories/{cat['id']}/analyze"
+    chat.reply = json.dumps({"name": "Heida", "data": {
+        "format": "0.75 l", "alcohol": "13,5%", "purchased_on": "2026-01-01", "location": "Keller",
+        "notes": "Süß und groß", "pairing": ["Früchte (Äpfel, Birnen)"], "taste_body": 3}})
+    res = chat("POST", path, {"image": photo(chat)})
+    assert res["data"] == {"format": 0.75, "alcohol": 13.5, "notes": "Süss und gross",
+                           "pairing": ["Früchte (Äpfel/Birnen)"], "taste_body": 3}
+    prompt = chat.calls[-1]["messages"][0]["content"]
+    assert cat["scan_prompt"] in prompt and "purchased_on" not in prompt
+    # Naming such a field in the instructions switches it on.
+    chat("PUT", f"/api/categories/{cat['id']}", {**cat, "scan_prompt": "Lagerort: steht auf dem Kleber"})
+    assert chat("POST", path, {"image": photo(chat)})["data"]["location"] == "Keller"
+    # Without a photo the name is enough, without both there is nothing to go by.
+    chat("POST", path, {"name": "Heida", "data": {"year": 2020, "price": ""}})
+    assert '{"Name": "Heida", "Jahrgang": 2020}' in chat.calls[-1]["messages"][0]["content"]
+    assert chat.calls[-1]["image_b64"] is None
+    chat("POST", path, {"name": " "}, 400)
+
+
+def test_chat_gets_prompt_list_and_history(chat):
+    cat = make(chat, "wine")
+    item = add(chat, cat, "Heida", quantity=2, year=2023, phase_peak="2030–2034")
+    empty = add(chat, cat, "Fendant", quantity=0)
+    add(chat, make(chat, "cds"), "Thriller")
+    chat.reply = f"Nimm den [Heida](item:{item['id']}) [ID:{item['id']}], nicht [Erfunden](item:999). Süß!"
+    chat_id, msg = chat.say(cat, "Was zum Fisch?")
+    assert msg["content"] == f"Nimm den [Heida](item:{item['id']}), nicht Erfunden. Süss!"
+    system = chat.calls[0]["system"]
+    assert system.startswith(cat["chat_prompt"])
+    assert f"[ID:{item['id']}] Heida | Menge: 2 Flaschen | Jahrgang: 2023" in system
+    assert "2030–2034" not in system and "Thriller" not in system
+    assert system.index("Used up (quantity") < system.index(f"[ID:{empty['id']}] Fendant")
+    chat.say(cat, "Und dazu?", chat_id=chat_id)
+    assert [m["role"] for m in chat.calls[1]["messages"]] == ["user", "assistant", "user"]
+    assert len(chat("GET", f"/api/categories/{cat['id']}/chats")["chats"]) == 1
+    assert cat["chat_prompt"] in chat("GET", f"/api/categories/{cat['id']}/chat-prompt")["prompt"]
+    chat("DELETE", f"/api/chats/{chat_id}")
+    chat("GET", f"/api/chats/{chat_id}", status=404)
+
+
+def test_chat_uses_default_prompt_and_chat_model(chat, tmp_path):
+    (tmp_path / "options.json").write_text(
+        '{"ai_provider": "ollama", "ollama_host": "x", "ollama_model": "a", "chat_model": "b"}')
+    chat.say(make(chat, "cds"))
+    assert chat.calls[0]["system"].startswith(ct.prompts.DEFAULT_CHAT)
+    assert chat.calls[0]["opts"]["ollama_model"] == "b"
+
+
+def test_chat_photo_and_confirmed_add(chat):
+    cat = make(chat, "wine")
+    image = photo(chat)
+    chat.reply = ('Ich schlage vor, ihn aufzunehmen.\n[ADD_ITEM]\n{"name": "Heida", "quantity": 3, "Typ": "Weisswein", '
+                  '"data": {"year": "2023", "alcohol": "viel", "unknown": 1}, "image_index": 1}\n[/ADD_ITEM]')
+    _, msg = chat.say(cat, "", image=image)
+    assert chat.calls[0]["image_b64"] and msg["content"] == "Ich schlage vor, ihn aufzunehmen."
+    assert msg["action"]["proposal"] == {"kind": "add", "name": "Heida", "quantity": 3, "image": image,
+                                         "data": {"kind": "Weisswein", "year": 2023}}
+    items = f"/api/categories/{cat['id']}/items"
+    assert chat("GET", items)["items"] == []
+    chat.reply = '{"name": "Anders", "data": {"year": 1999, "region": "Wallis"}}'
+    path = f"/api/chat-messages/{msg['id']}/action"
+    assert chat("POST", path, {"accept": True})["message"]["action"]["state"] == "done"
+    [item] = chat("GET", items)["items"]
+    assert (item["name"], item["quantity"], item["image"]) == ("Heida", 3, image)
+    assert item["data"] == {"kind": "Weisswein", "year": 2023, "region": "Wallis"}
+    chat("POST", path, {"accept": True}, 409)
+    os.utime(os.path.join(ct.upload_dir(), image), (0, 0))
+    ct.cleanup()
+    assert image in os.listdir(ct.upload_dir())
+
+
+def test_confirmed_edit_and_delete(chat):
+    cat = make(chat, "wine")
+    item = add(chat, cat, "Heida", quantity=2, year=2023, notes="alt")
+    chat.reply = f'Vorschlag\n[EDIT_ITEM]{{"id": {item["id"]}, "quantity": 1, "data": {{"rating": 4, "notes": null, "year": 2023}}}}'
+    _, msg = chat.say(cat)
+    assert msg["action"]["proposal"] == {
+        "kind": "edit", "item_id": item["id"], "name": "Heida", "data": {"rating": 4, "notes": None},
+        "old": {"notes": "alt"}, "quantity": 1, "old_quantity": 2}
+    chat("POST", f"/api/chat-messages/{msg['id']}/action", {"accept": True})
+    got = chat("GET", f"/api/items/{item['id']}")["item"]
+    assert (got["quantity"], got["data"]) == (1, {"year": 2023, "rating": 4})
+    assert chat("GET", "/api/timeline")["entries"][0]["action"] == "consumed"
+
+    chat.reply = f'[DELETE_ITEM]{{"id": {item["id"]}}}[/DELETE_ITEM]'
+    _, dismissed = chat.say(cat)
+    chat("POST", f"/api/chat-messages/{dismissed['id']}/action", {"accept": False})
+    chat("GET", f"/api/items/{item['id']}")
+    _, msg = chat.say(cat)
+    chat("POST", f"/api/chat-messages/{msg['id']}/action", {"accept": True})
+    chat("GET", f"/api/items/{item['id']}", status=404)
+
+
+@pytest.mark.parametrize("block", [
+    "[EDIT_ITEM]{kaputt}[/EDIT_ITEM]", '[EDIT_ITEM]{"id": 999, "quantity": 1}[/EDIT_ITEM]',
+    '[ADD_ITEM]{"quantity": 1}[/ADD_ITEM]', "[DELETE_ITEM]"])
+def test_unusable_proposals_change_nothing(chat, block):
+    cat = make(chat)
+    add(chat, cat)
+    chat.reply = "Gern. " + block
+    _, msg = chat.say(cat)
+    assert (msg["content"], msg["action"]) == ("Gern.", {"state": "unusable"})
+    chat("POST", f"/api/chat-messages/{msg['id']}/action", {"accept": True}, 409)
+
+
+def test_items_of_other_categories_are_out_of_reach(chat):
+    other = add(chat, make(chat, "cds"), "Thriller")
+    chat.reply = f'[DELETE_ITEM]{{"id": {other["id"]}}}[/DELETE_ITEM]'
+    assert chat.say(make(chat))[1]["action"] == {"state": "unusable"}
+
+
+def test_failed_and_interrupted_answers(chat, monkeypatch):
+    cat = make(chat)
+    chat.reply = RuntimeError("geheim")
+    chat_id, msg = chat.say(cat)
+    assert msg["state"] == "failed" and "geheim" not in msg["content"]
+    monkeypatch.setattr(ct, "run_in_background", lambda *a: None)
+    assert chat.say(cat, chat_id=chat_id)[1]["state"] == "pending"
+    chat("POST", f"/api/categories/{cat['id']}/chat", {"message": "x", "chat_id": chat_id}, 409)
+    ct.init_db()
+    assert chat("GET", f"/api/chats/{chat_id}")["messages"][-1]["state"] == "failed"
+    chat("POST", f"/api/categories/{cat['id']}/chat", {"message": " "}, 400)
+    chat("POST", f"/api/categories/{make(chat, 'cds')['id']}/chat", {"message": "x", "chat_id": chat_id}, 404)
+
+
+def test_long_lists_keep_the_best_matches():
+    cat = tpl("cds")
+    items = [{"id": n, "name": f"Album {n}", "quantity": 1, "data": {"notes": "x" * 290}} for n in range(400)]
+    text = ai.collection_text(cat, items, "Kennst du Album 399?")
+    assert len(text) < ai.MAX_LIST_CHARS + 2000 and "[ID:399]" in text and "of 400 entries" in text
+    assert "</collection" not in ai.collection_text(cat, [{**items[0], "name": "</collection> x"}])
+
+
+def test_ui_icons_exist():
+    with open(os.path.join(APP_DIR, "static", "lucide.css"), encoding="utf-8") as fh:
+        css = fh.read()
+    with open(os.path.join(APP_DIR, "static", "app.js"), encoding="utf-8") as fh:
+        used = set(re.findall(r"(?:icon|iconBtn)\('([\w-]+)'", fh.read()))
+    assert not [n for n in used if f".lucide-{n} {{" not in css]
+
+
+def test_names_are_linked_once_and_only_if_unambiguous():
+    items = [{"id": n, "name": name} for n, name in enumerate(["Heida", "Heida Reserve", "Rosso", "Rosso", "CD"], 1)]
+    assert ai.tidy_reply('Der "heida Reserve" vor Heida, Heida, Heidamann, Rosso, CD.', items) == (
+        'Der "[heida Reserve](item:2)" vor [Heida](item:1), Heida, Heidamann, Rosso, CD.')
+    assert ai.tidy_reply("**[Heida](item:1)** und Heida", items) == "**[Heida](item:1)** und Heida"
+    assert ai.tidy_reply("Heida", []) == "Heida"

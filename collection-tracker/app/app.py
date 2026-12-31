@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 import zipfile
@@ -20,9 +21,10 @@ from flask import Flask, Response, g, jsonify, render_template, request, send_fr
 from werkzeug.exceptions import HTTPException
 
 import ai
+import prompts
 from catalog import CATEGORY_ICONS, FIELD_TYPES, TEMPLATES, coerce, item_status
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 OPTIONS_PATH = os.environ.get("OPTIONS_PATH", "/data/options.json")
 DATA_DIR = os.environ.get("DATA_DIR") or (
     "/share/collection-tracker" if os.path.isdir("/share")
@@ -37,13 +39,14 @@ DEFAULT_OPTIONS = {
 OPTION_KEYS = """currency ai_provider anthropic_api_key anthropic_model openai_api_key openai_model
 openrouter_api_key openrouter_model ollama_host ollama_model minimax_api_key minimax_model
 mistral_api_key mistral_model openai_compatible_base_url openai_compatible_api_key
-openai_compatible_model""".split()
+openai_compatible_model chat_model""".split()
 
 MAX_IMAGE_PX = 1800
 IMAGE_NAME = re.compile(r"[0-9a-f]{32}\.(jpg|png|webp)")
 FIELD_KEY = re.compile(r"[a-z0-9_]{1,40}")
 COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 TRASH_DAYS = 30
+PROMPT_KEYS = ("scan_prompt", "chat_prompt")
 
 app = Flask(__name__)
 app.json.sort_keys = False
@@ -80,7 +83,9 @@ CREATE TABLE IF NOT EXISTS categories (
     warn_days  INTEGER NOT NULL,
     fields     TEXT NOT NULL,
     position   INTEGER NOT NULL DEFAULT 0,
-    deleted    TEXT
+    deleted    TEXT,
+    scan_prompt TEXT NOT NULL DEFAULT '',
+    chat_prompt TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS items (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,6 +108,24 @@ CREATE TABLE IF NOT EXISTS timeline (
     quantity    INTEGER NOT NULL,
     timestamp   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS chats (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL,
+    created     TEXT NOT NULL,
+    updated     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id   INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    role      TEXT NOT NULL,
+    content   TEXT NOT NULL,
+    image     TEXT,
+    state     TEXT NOT NULL,
+    action    TEXT,
+    timestamp TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages(chat_id);
 """
 
 
@@ -122,6 +145,12 @@ def init_db():
     db = connect()
     with db:
         db.executescript(SCHEMA)
+        have = {r["name"] for r in db.execute("PRAGMA table_info(categories)")}
+        for column in PROMPT_KEYS:  # added in 1.1.0
+            if column not in have:
+                db.execute(f"ALTER TABLE categories ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        db.execute("UPDATE chat_messages SET state='failed', content=? WHERE state='pending'",
+                   ("Die Antwort wurde durch einen Neustart unterbrochen.",))
     db.close()
 
 
@@ -132,7 +161,8 @@ def cleanup():
     with db:
         db.execute("DELETE FROM categories WHERE deleted < ?", (limit,))
         db.execute("DELETE FROM items WHERE deleted < ?", (limit,))
-        used = {r[0] for r in db.execute("SELECT image FROM items WHERE image IS NOT NULL")}
+        used = {r[0] for r in db.execute("SELECT image FROM items WHERE image IS NOT NULL "
+                                       "UNION SELECT image FROM chat_messages WHERE image IS NOT NULL")}
     db.close()
     for name in os.listdir(upload_dir()):
         path = os.path.join(upload_dir(), name)
@@ -228,7 +258,7 @@ def clean_fields(raw):
             "options": list(dict.fromkeys(options)),
             "unit": clean_text(entry.get("unit"), "Einheit", 20, required=False),
             "card": bool(entry.get("card")), "filter": bool(entry.get("filter")),
-            "hidden": bool(entry.get("hidden")),
+            "hidden": bool(entry.get("hidden")), "chat": bool(entry.get("chat", True)),
         })
     return fields
 
@@ -248,6 +278,8 @@ def clean_category(raw):
         "name_label": clean_text(raw.get("name_label"), "Bezeichnung des Namensfelds", 60),
         "warn_days": clean_int(raw.get("warn_days"), "Vorwarnzeit", 0, 3650),
         "fields": clean_fields(raw.get("fields")),
+        "scan_prompt": clean_text(raw.get("scan_prompt"), "KI-Anweisung", prompts.MAX_PROMPT, required=False),
+        "chat_prompt": clean_text(raw.get("chat_prompt"), "Assistenten-Anweisung", prompts.MAX_PROMPT, required=False),
     }
 
 
@@ -311,7 +343,8 @@ def api_state():
         category["alerts"] = {s: sum(s in i["status"] for i in items) for s in ("expired", "soon", "low")}
     return jsonify(
         categories=categories, templates=TEMPLATES, field_types=FIELD_TYPES, icons=CATEGORY_ICONS,
-        currency=opts["currency"], ai=ai.is_configured(opts), ai_provider=opts["ai_provider"])
+        currency=opts["currency"], ai=ai.is_configured(opts), ai_provider=opts["ai_provider"],
+        default_chat_prompt=prompts.DEFAULT_CHAT)
 
 
 @app.post("/api/categories")
@@ -328,7 +361,7 @@ def api_category_update(category_id):
     """Save a category. Changes that would lose values need `confirm: true`."""
     old = get_category(category_id)
     payload = body()
-    values = clean_category(payload)
+    values = clean_category({**{k: old[k] for k in PROMPT_KEYS}, **payload})
     old_types = {x["key"]: x for x in old["fields"]}
     new_types = {x["key"]: x for x in values["fields"]}
     changed = [k for k in new_types if k in old_types and new_types[k]["type"] != old_types[k]["type"]]
@@ -442,6 +475,26 @@ def log_quantity(db, row, new_quantity, name):
         log(db, row["id"], row["category_id"], name, "restocked" if diff > 0 else "consumed", abs(diff))
 
 
+def insert_item(db, category, values):
+    row = {**values, "uid": uuid.uuid4().hex, "category_id": category["id"],
+           "added": datetime.now().isoformat(timespec="seconds")}
+    new_id = db.execute(f"INSERT INTO items ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
+                        list(row.values())).lastrowid
+    log(db, new_id, category["id"], values["name"], "added", values["quantity"])
+    return new_id
+
+
+def save_item(db, row, values):
+    db.execute("UPDATE items SET name=?, quantity=?, image=?, data=? WHERE id=?",
+               (values["name"], values["quantity"], values["image"], values["data"], row["id"]))
+    log_quantity(db, row, values["quantity"], values["name"])
+
+
+def trash_item(db, row):
+    db.execute("UPDATE items SET deleted=? WHERE id=?", (datetime.now().isoformat(), row["id"]))
+    log(db, row["id"], row["category_id"], row["name"], "removed", row["quantity"])
+
+
 @app.get("/api/categories/<int:category_id>/items")
 def api_items(category_id):
     return jsonify(items=items_of(get_db(), get_category(category_id)))
@@ -450,13 +503,8 @@ def api_items(category_id):
 @app.post("/api/categories/<int:category_id>/items")
 def api_item_create(category_id):
     values = clean_item(body(), get_category(category_id))
-    db = get_db()
-    with db:
-        row = {**values, "uid": uuid.uuid4().hex, "category_id": category_id,
-               "added": datetime.now().isoformat(timespec="seconds")}
-        new_id = db.execute(f"INSERT INTO items ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
-                            list(row.values())).lastrowid
-        log(db, new_id, category_id, values["name"], "added", values["quantity"])
+    with get_db() as db:
+        new_id = insert_item(db, get_category(category_id), values)
     return item_response(new_id, 201)
 
 
@@ -469,11 +517,8 @@ def api_item(item_id):
 def api_item_update(item_id):
     row = get_item_row(item_id)
     values = clean_item(body(), get_category(row["category_id"]))
-    db = get_db()
-    with db:
-        db.execute("UPDATE items SET name=?, quantity=?, image=?, data=? WHERE id=?",
-                   (values["name"], values["quantity"], values["image"], values["data"], item_id))
-        log_quantity(db, row, values["quantity"], values["name"])
+    with get_db() as db:
+        save_item(db, row, values)
     return item_response(item_id)
 
 
@@ -493,8 +538,7 @@ def api_item_quantity(item_id):
 def api_item_delete(item_id):
     row = get_item_row(item_id)
     with get_db() as db:
-        db.execute("UPDATE items SET deleted=? WHERE id=?", (datetime.now().isoformat(), item_id))
-        log(db, item_id, row["category_id"], row["name"], "removed", row["quantity"])
+        trash_item(db, row)
     return jsonify(ok=True)
 
 
@@ -563,26 +607,260 @@ def uploads(name):
     return send_from_directory(os.path.abspath(upload_dir()), name, max_age=31536000)
 
 
-@app.post("/api/categories/<int:category_id>/analyze")
-def api_analyze(category_id):
-    category, opts = get_category(category_id), load_options()
-    if not ai.is_configured(opts):
-        raise ApiError("Kein KI-Anbieter eingerichtet")
-    name = body().get("image")
+def load_image(name):
     path = os.path.join(upload_dir(), name) if isinstance(name, str) and IMAGE_NAME.fullmatch(name) else ""
     if not os.path.isfile(path):
         raise ApiError("Bild nicht gefunden", 404)
     with open(path, "rb") as fh:
-        image_b64 = base64.standard_b64encode(fh.read()).decode()
-    media_type = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}[name.rsplit(".", 1)[1]]
-    fields = [x for x in category["fields"] if not x["hidden"]]
+        content = base64.standard_b64encode(fh.read()).decode()
+    return content, {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}[name.rsplit(".", 1)[1]]
+
+
+def known_facts(category, name, data):
+    """What the user already entered, by label, for the AI."""
+    facts = {category["name_label"]: name.strip()[:300]} if isinstance(name, str) and name.strip() else {}
+    for field in category["fields"]:
+        value = data.get(field["key"]) if isinstance(data, dict) else None
+        if value not in (None, "", [], False) and field["key"] not in ai.OWNER_FIELDS:
+            facts[field["label"]] = value
+    return facts
+
+
+@app.post("/api/categories/<int:category_id>/analyze")
+def api_analyze(category_id):
+    """Suggest values from a photo, from what is already entered, or from both."""
+    category, opts = get_category(category_id), load_options()
+    if not ai.is_configured(opts):
+        raise ApiError("Kein KI-Anbieter eingerichtet")
+    payload = body()
+    known = known_facts(category, payload.get("name"), payload.get("data"))
+    if not payload.get("image") and not known:
+        raise ApiError("Zuerst ein Foto oder einen Namen erfassen")
+    image_b64, media_type = load_image(payload["image"]) if payload.get("image") else (None, None)
     try:
-        item_name, data = ai.analyze(opts, category, fields, image_b64, media_type)
+        item_name, data = ai.analyze(opts, category, image_b64, media_type, known)
     except Exception as e:  # every provider SDK raises its own error types
         app.logger.warning("AI analysis failed: %s: %s", type(e).__name__, e)
         raise ApiError(f"Die KI-Erkennung ist fehlgeschlagen ({type(e).__name__}). "
                        "Details stehen im Add-on-Protokoll.", 502)
     return jsonify(name=item_name, data=data)
+
+
+# ── Assistant ────────────────────────────────────────────────────────────────
+# A reply can take minutes on a small computer. The request only stores the
+# question; a thread asks the AI and the page polls until the reply is there.
+
+def run_in_background(fn, *args):
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+
+def chat_photos(db, chat_id):
+    return [r[0] for r in db.execute(
+        "SELECT image FROM chat_messages WHERE chat_id=? AND image IS NOT NULL ORDER BY id", (chat_id,))]
+
+
+def get_chat(chat_id):
+    row = get_db().execute("SELECT h.* FROM chats h JOIN categories c ON c.id=h.category_id "
+                           "WHERE h.id=? AND c.deleted IS NULL", (chat_id,)).fetchone()
+    if not row:
+        raise ApiError("Unterhaltung nicht gefunden", 404)
+    return dict(row)
+
+
+def message_dict(row):
+    d = dict(row)
+    d["action"] = json.loads(d["action"]) if d["action"] else None
+    return d
+
+
+def propose(category, items, kind, raw, photos):
+    """Check an action block and describe it for the confirmation card; None if unusable."""
+    if not raw:
+        return None
+    data = ai.action_data(category, raw)
+    quantity = raw.get("quantity")
+    if isinstance(quantity, str) and quantity.strip().isdigit():
+        quantity = int(quantity)
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or not 0 <= quantity <= 1_000_000:
+        quantity = None
+    name = raw["name"].strip()[:300] if isinstance(raw.get("name"), str) else ""
+    if kind == "add":
+        if not name:
+            return None
+        index = raw.get("image_index")
+        image = photos[index - 1] if type(index) is int and 0 < index <= len(photos) else None
+        return {"kind": kind, "name": name, "quantity": 1 if quantity is None else quantity, "image": image,
+                "data": {k: v for k, v in data.items() if v is not None}}
+    item = next((i for i in items if str(i["id"]) == str(raw.get("id"))), None)
+    if not item:
+        return None
+    if kind == "delete":
+        return {"kind": kind, "item_id": item["id"], "name": item["name"], "quantity": item["quantity"]}
+    data = {k: v for k, v in data.items() if v != item["data"].get(k)}
+    change = {"kind": kind, "item_id": item["id"], "name": item["name"], "data": data,
+              "old": {k: item["data"][k] for k in data if k in item["data"]}}
+    if name and name != item["name"]:
+        change["new_name"] = name
+    if quantity is not None and quantity != item["quantity"]:
+        change.update(quantity=quantity, old_quantity=item["quantity"])
+    return change if data or "new_name" in change or "quantity" in change else None
+
+
+def answer_chat(message_id):
+    """Background job: fill the pending assistant message."""
+    db = connect()
+    try:
+        row = db.execute("SELECT m.chat_id, h.category_id FROM chat_messages m JOIN chats h ON h.id=m.chat_id "
+                         "WHERE m.id=?", (message_id,)).fetchone()
+        if not row:
+            return
+        state, text, action = "done", "", None
+        try:
+            category = category_dict(db.execute("SELECT * FROM categories WHERE id=?", (row["category_id"],)).fetchone())
+            items = items_of(db, category)
+            history = db.execute("SELECT * FROM chat_messages WHERE chat_id=? AND id<? AND state='done' ORDER BY id",
+                                 (row["chat_id"], message_id)).fetchall()[-20:]
+            photos = chat_photos(db, row["chat_id"])
+            # A photo stays in view for the questions that directly follow it.
+            recent = [m["image"] for m in history if m["role"] == "user"][-3:]
+            image = next((i for i in reversed(recent) if i), None)
+            image_b64, media_type = load_image(image) if image else (None, None)
+            messages = [{"role": m["role"], "content": m["content"]} for m in history if m["content"]]
+            system = ai.chat_system_prompt(category, items, len(photos), bool(image_b64), history[-1]["content"])
+            raw = ai.chat(load_options(), system, messages, image_b64, media_type)
+            text, kind, data = ai.split_action(raw)
+            text = ai.tidy_reply(text, items)
+            if kind:
+                proposal = propose(category, items, kind, data, photos)
+                action = {"state": "pending", "proposal": proposal} if proposal else {"state": "unusable"}
+            if not text and not action:
+                raise ValueError("empty answer")
+        except Exception as e:  # every provider SDK raises its own error types
+            app.logger.warning("Assistant failed: %s: %s", type(e).__name__, e)
+            state, action = "failed", None
+            text = f"Die KI hat nicht geantwortet ({type(e).__name__}). Details stehen im Add-on-Protokoll."
+        with db:
+            db.execute("UPDATE chat_messages SET content=?, state=?, action=?, timestamp=? WHERE id=?",
+                       (text, state, json.dumps(action, ensure_ascii=False) if action else None,
+                        datetime.now().isoformat(timespec="seconds"), message_id))
+    finally:
+        db.close()
+
+
+def enrich_item(item_id):
+    """Background job: let the AI fill the empty fields of an item added in the chat."""
+    db = connect()
+    try:
+        row = db.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+        category = category_dict(db.execute("SELECT * FROM categories WHERE id=?", (row["category_id"],)).fetchone())
+        image_b64, media_type = load_image(row["image"]) if row["image"] else (None, None)
+        _, found = ai.analyze(load_options(), category, image_b64, media_type,
+                              known_facts(category, row["name"], json.loads(row["data"])))
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM items WHERE id=?", (item_id,)).fetchone()
+            if row:
+                db.execute("UPDATE items SET data=? WHERE id=?",
+                           (json.dumps({**found, **json.loads(row["data"])}, ensure_ascii=False), item_id))
+    except Exception as e:
+        app.logger.warning("Completing item %s failed: %s: %s", item_id, type(e).__name__, e)
+    finally:
+        db.close()
+
+
+@app.get("/api/categories/<int:category_id>/chats")
+def api_chats(category_id):
+    get_category(category_id)
+    return jsonify(chats=[dict(r) for r in get_db().execute(
+        "SELECT id, title, updated FROM chats WHERE category_id=? ORDER BY updated DESC, id DESC", (category_id,))])
+
+
+@app.get("/api/categories/<int:category_id>/chat-prompt")
+def api_chat_prompt(category_id):
+    """Everything the assistant sends along with each question."""
+    category = get_category(category_id)
+    return jsonify(prompt=ai.chat_system_prompt(category, items_of(get_db(), category)))
+
+
+@app.post("/api/categories/<int:category_id>/chat")
+def api_chat_send(category_id):
+    get_category(category_id)
+    if not ai.is_configured(load_options()):
+        raise ApiError("Kein KI-Anbieter eingerichtet")
+    payload = body()
+    image = payload.get("image") or None
+    if image is not None:
+        load_image(image)
+    text = clean_text(payload.get("message"), "Nachricht", 4000, required=not image) or "Was zeigt dieses Foto?"
+    now, db = datetime.now().isoformat(timespec="seconds"), get_db()
+    chat_id = payload.get("chat_id")
+    if chat_id is not None and get_chat(chat_id)["category_id"] != category_id:
+        raise ApiError("Unterhaltung nicht gefunden", 404)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if chat_id is None:
+            chat_id = db.execute("INSERT INTO chats (category_id, title, created, updated) VALUES (?,?,?,?)",
+                                 (category_id, text[:60], now, now)).lastrowid
+        elif db.execute("SELECT 1 FROM chat_messages WHERE chat_id=? AND state='pending'", (chat_id,)).fetchone():
+            raise ApiError("Der Assistent antwortet noch", 409)
+        db.execute("UPDATE chats SET updated=? WHERE id=?", (now, chat_id))
+        add = ("INSERT INTO chat_messages (chat_id, role, content, image, state, timestamp) VALUES (?,?,?,?,?,?)")
+        db.execute(add, (chat_id, "user", text, image, "done", now))
+        message_id = db.execute(add, (chat_id, "assistant", "", None, "pending", now)).lastrowid
+    run_in_background(answer_chat, message_id)
+    return jsonify(chat_id=chat_id), 201
+
+
+@app.get("/api/chats/<int:chat_id>")
+def api_chat(chat_id):
+    chat = get_chat(chat_id)
+    return jsonify(chat=chat, messages=[message_dict(r) for r in get_db().execute(
+        "SELECT * FROM chat_messages WHERE chat_id=? ORDER BY id", (chat_id,))])
+
+
+@app.delete("/api/chats/<int:chat_id>")
+def api_chat_delete(chat_id):
+    get_chat(chat_id)
+    with get_db() as db:
+        db.execute("DELETE FROM chats WHERE id=?", (chat_id,))
+    return jsonify(ok=True)
+
+
+@app.post("/api/chat-messages/<int:message_id>/action")
+def api_chat_action(message_id):
+    """Run or dismiss the change proposed in a message. Works only once."""
+    accept = body().get("accept") is True
+    db = get_db()
+    row = db.execute("SELECT * FROM chat_messages WHERE id=?", (message_id,)).fetchone()
+    if not row:
+        raise ApiError("Nachricht nicht gefunden", 404)
+    category = get_category(get_chat(row["chat_id"])["category_id"])
+    added = None
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM chat_messages WHERE id=?", (message_id,)).fetchone()
+        action = json.loads(row["action"]) if row["action"] else {}
+        if action.get("state") != "pending":
+            raise ApiError("Dieser Vorschlag ist bereits erledigt", 409)
+        plan = action["proposal"]
+        action["state"] = "done" if accept else "dismissed"
+        if accept and plan["kind"] == "add":
+            added = action["item_id"] = insert_item(db, category, clean_item(plan, category))
+        elif accept:
+            item = get_item_row(plan["item_id"])
+            action["item_id"] = item["id"]
+            if plan["kind"] == "delete":
+                trash_item(db, item)
+            else:
+                values = clean_item({
+                    "name": plan.get("new_name", item["name"]), "quantity": plan.get("quantity", item["quantity"]),
+                    "image": item["image"], "data": {**json.loads(item["data"]), **plan["data"]}}, category)
+                save_item(db, item, values)
+        db.execute("UPDATE chat_messages SET action=? WHERE id=?",
+                   (json.dumps(action, ensure_ascii=False), message_id))
+    if added:
+        run_in_background(enrich_item, added)
+    return jsonify(message=message_dict(db.execute("SELECT * FROM chat_messages WHERE id=?", (message_id,)).fetchone()))
 
 
 # ── Timeline, statistics, Home Assistant ─────────────────────────────────────
@@ -672,7 +950,8 @@ def api_summary():
 
 # ── Backup ───────────────────────────────────────────────────────────────────
 
-CATEGORY_KEYS = ("uid", "name", "icon", "color", "unit_one", "unit_many", "name_label", "warn_days", "fields")
+CATEGORY_KEYS = ("uid", "name", "icon", "color", "unit_one", "unit_many", "name_label", "warn_days", "fields",
+                 *PROMPT_KEYS)
 
 
 def csv_cell(value):

@@ -23,6 +23,24 @@ beim Löschen oder bei einem unpassenden Typwechsel warnt die App vorher.
 Gelöschte Einträge und Kategorien lassen sich direkt danach über «Rückgängig»
 zurückholen.
 
+## KI
+
+Anbieter und Schlüssel trägst du auf der Konfigurationsseite des Add-ons ein.
+Unter **Kategorie anpassen → KI-Anweisungen** bestimmst du pro Kategorie:
+
+- **Beim Erfassen:** wird bei «Mit KI ausfüllen» mitgegeben. Nenne die Felder beim
+  Namen und beschreibe, was hinein soll. Kaufpreis, Kaufdatum, Kaufort, aktueller
+  Wert, Lagerort, Bewertung, Mindestbestand, «Geöffnet am» und «Verliehen an»
+  füllt die KI nur aus, wenn du sie hier erwähnst.
+- **Für den Assistenten:** wie er antwortet. Leer = Standard.
+
+«Vorschlag einsetzen» holt den Text der gleichnamigen Vorlage, zum Beispiel für Wein.
+
+Der **Assistent** kennt jeweils die Einträge einer Kategorie. Bei den Optionen eines
+Felds legst du fest, ob er es erhält («Dem Assistenten mitgeben»). Er kann
+Änderungen vorschlagen, gespeichert wird erst nach deiner Bestätigung. Das Info-Symbol
+zeigt den ganzen Text, den die KI erhält. Unterhaltungen sind nicht Teil der Sicherung.
+
 ## Home Assistant
 
 `GET /api/summary` liefert Anzahl, Abgelaufenes, bald Ablaufendes und

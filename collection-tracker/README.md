@@ -16,7 +16,8 @@ beliebige Sammlungen. Verglichen ist mit Version 1.11.0 des Originals.
 | Einstieg | leerer Weinkeller | 30 Vorlagen, alle änderbar, oder eigene Kategorie |
 | Einheit | Flaschen | pro Kategorie (Packung, Set, Flasche …) |
 | Hinweise | Trinkfenster | «Läuft bald ab», «Abgelaufen» und «Nachkaufen» |
-| KI-Fotoerkennung | Weinetikett | füllt die Felder der jeweiligen Kategorie aus |
+| KI-Fotoerkennung | Weinetikett | füllt die Felder der jeweiligen Kategorie aus, mit eigenen Anweisungen |
+| KI-Assistent | Sommelier für Wein | ein Assistent pro Kategorie, mit eigenen Anweisungen |
 | Statistik | auf Wein zugeschnitten | richtet sich nach den Feldern der Kategorie |
 | Ansichten | Karten, Liste, Raster, Tabelle | Karten, Liste, Tabelle |
 | Standarddesign | «Noir», dunkel mit Rosé-Akzent | «Modern» in Graphit, Weiss und Mint |
@@ -24,11 +25,12 @@ beliebige Sammlungen. Verglichen ist mit Version 1.11.0 des Originals.
 | Port im Heimnetz | 5050 offen | standardmässig geschlossen, Zugriff über Home Assistant |
 | Daten | `/share/wine-tracker` | `/share/collection-tracker` |
 
-**Das kann nur der Wine Tracker:** Vivino-Suche, KI-Sommelier (Chat),
-Reifekurve, Geschmacksprofil und Speiseempfehlungen, Globus der Weinregionen,
-gespeicherte Filter, Betrieb als eigenständiger Docker-Container mit Logins.
+**Das kann nur der Wine Tracker:** Vivino-Suche, Reifekurve als Grafik, Globus der
+Weinregionen, gespeicherte Filter, Betrieb als eigenständiger Docker-Container
+mit Logins.
 
-**Übernommen:** die Anbindung der KI-Anbieter und die Farbschemas.
+**Übernommen:** die Anbindung der KI-Anbieter, die KI-Vorgaben für Wein,
+das Prinzip des Sommeliers und die Farbschemas.
 
 Beide Add-ons laufen nebeneinander und teilen keine Daten. Weine aus dem Wine
 Tracker lassen sich nicht importieren.

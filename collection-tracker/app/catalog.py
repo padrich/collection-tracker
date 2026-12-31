@@ -7,6 +7,8 @@ import re
 from datetime import date
 from urllib.parse import urlparse
 
+import prompts
+
 FIELD_TYPES = {
     "text": "Text",
     "textarea": "Mehrzeiliger Text",
@@ -39,9 +41,9 @@ scissors tent dumbbell house sofa star heart
 """.split()
 
 
-def f(key, label, type="text", options=None, unit="", card=False, filter=False):
+def f(key, label, type="text", options=None, unit="", card=False, filter=False, chat=True):
     return {"key": key, "label": label, "type": type, "options": options or [],
-            "unit": unit, "card": card, "filter": filter, "hidden": False}
+            "unit": unit, "card": card, "filter": filter, "hidden": False, "chat": chat}
 
 
 # ── Fields shared by many templates ──────────────────────────────────────────
@@ -84,10 +86,12 @@ def condition(options=None):
     return f("condition", "Zustand", "select", options or CONDITION, card=True, filter=True)
 
 
-def template(id, group, name, icon, color, units, name_label, fields, warn_days=30, description=""):
+def template(id, group, name, icon, color, units, name_label, fields, warn_days=30, description="",
+             scan_prompt="", chat_prompt=""):
     return {"id": id, "group": group, "name": name, "icon": icon, "color": color,
             "unit_one": units[0], "unit_many": units[1], "name_label": name_label,
-            "warn_days": warn_days, "description": description, "fields": fields}
+            "warn_days": warn_days, "description": description, "fields": fields,
+            "scan_prompt": scan_prompt, "chat_prompt": chat_prompt}
 
 
 FOOD, MEDIA, GAMES, COLLECT, HOME = (
@@ -134,8 +138,13 @@ TEMPLATES = [
         f("format", "Flaschengrösse", "number", unit="l"),
         f("alcohol", "Alkohol", "number", unit="%"),
         f("pairing", "Passt zu", "tags"),
+        *(f("taste_" + k, l, "number", unit="von 5") for k, l in (
+            ("body", "Körper"), ("tannin", "Tannin"), ("acidity", "Säure"), ("sweetness", "Süsse"))),
+        *(f("phase_" + k, "Phase " + l, chat=False) for k, l in (
+            ("youth", "Jugend"), ("maturity", "Reife"), ("peak", "Höhepunkt"), ("decline", "Abklingen"))),
         rating(), location(), *purchase(), notes(),
-    ], description="Einfacher Weinkeller, ohne die Spezialfunktionen des Wine Trackers."),
+    ], description="Weinkeller mit Trinkfenster, Geschmacksprofil und Sommelier.",
+        scan_prompt=prompts.WINE_SCAN, chat_prompt=prompts.WINE_CHAT),
     template("spirits", FOOD, "Spirituosen", "martini", "#e0569b", ("Flasche", "Flaschen"), "Name", [
         f("kind", "Art", "select", ["Whisky", "Gin", "Rum", "Vodka", "Tequila & Mezcal", "Cognac & Brandy",
                                     "Obstbrand", "Likör", "Bitter & Aperitif", "Anderes"], card=True, filter=True),

@@ -142,8 +142,8 @@ function chip(cat, item, f) {
 // ── Router ──────────────────────────────────────────────────────────────────
 const ROUTES = [
   [/^$/, pageHome], [/^k\/(\d+)$/, pageCategory], [/^neu$/, pageTemplates], [/^neu\/(\w+)$/, id => pageEditor(null, id)],
-  [/^anpassen\/(\d+)$/, id => pageEditor(id)], [/^verlauf$/, pageTimeline], [/^statistik(?:\/(\d+))?$/, pageStats],
-  [/^einstellungen$/, pageSettings], [/^hinweise$/, pageAlerts],
+  [/^anpassen\/(\d+)(?:\/(ki))?$/, (id, part) => pageEditor(id, null, part)], [/^verlauf$/, pageTimeline], [/^statistik(?:\/(\d+))?$/, pageStats],
+  [/^einstellungen$/, pageSettings], [/^assistent(?:\/(\d+)(?:\/(\d+))?)?$/, pageAssistant], [/^hinweise$/, pageAlerts],
 ];
 const go = hash => { if (location.hash === '#' + hash) render(); else location.hash = hash; };
 let renderId = 0, leaveCheck = null, currentHash = null;
@@ -165,6 +165,7 @@ async function render() {
   const [, page, args] = ROUTES.map(([re, p]) => [re, p, path.match(re)]).find(r => r[2]) || [null, pageHome, []];
   try {
     await loadState();
+    if (id !== renderId) return;
     const out = await page(...args.slice(1));
     if (id !== renderId) return;
     header(path);
@@ -187,6 +188,7 @@ function header(path) {
     h('a', { href: '#', 'aria-label': 'Übersicht' }, h('img', { src: 'static/logo.png', alt: '', class: 'logo' })),
     h('nav', {},
       link('', 'layout-grid', 'Sammlungen', !path || /^(k|neu|anpassen)/.test(path)),
+      link('assistent', 'message-circle', 'Assistent', path.startsWith('assistent')),
       link('verlauf', 'history', 'Verlauf', path === 'verlauf'),
       link('statistik', 'chart-column', 'Statistik', path.startsWith('statistik')),
       link('einstellungen', 'settings', 'Einstellungen', path === 'einstellungen')));
@@ -391,6 +393,7 @@ async function pageCategory(id) {
   draw();
   return { nodes: [
     h('div', { class: 'bar' }, h('h1', {}, catIcon(cat, true), cat.name, count),
+      S.ai ? h('a', { class: 'btn', href: '#assistent/' + cat.id }, icon('message-circle'), 'Assistent') : null,
       h('a', { class: 'btn', href: '#anpassen/' + cat.id }, icon('pencil'), 'Kategorie anpassen')),
     items.length ? h('div', { class: 'bar' }, search, filterBtn, sortSel, views) : null, panel, area,
     h('button', { type: 'button', class: 'fab', 'aria-label': 'Eintrag hinzufügen', title: 'Eintrag hinzufügen', onclick: () => editItem(cat, items) }, icon('plus'))] };
@@ -500,7 +503,7 @@ function editItem(cat, items, item, copy) {
 
   function showPhoto() {
     preview.replaceChildren(image ? h('img', { src: photoUrl(image), alt: 'Vorschau' }) : icon(cat.icon));
-    drop.hidden = !image; recognise.hidden = !image || !S.ai;
+    drop.hidden = !image; recognise.hidden = !S.ai;
   }
   async function upload() {
     if (!file.files[0]) return;
@@ -513,10 +516,13 @@ function editItem(cat, items, item, copy) {
     finally { pick.disabled = save.disabled = false; showPhoto(); }
   }
   async function analyse() {
+    if (!image && !name.value.trim()) return toast('Zuerst ein Foto oder einen Namen erfassen', { error: true });
+    const known = {};
+    inputs.forEach(i => { known[i.f.key] = i.get(); });
     const label = recognise.lastChild;
     label.textContent = 'Wird erkannt …';
     try {
-      const res = await api(`categories/${cat.id}/analyze`, 'POST', { image });
+      const res = await api(`categories/${cat.id}/analyze`, 'POST', { image, name: name.value, data: known });
       let filled = 0;
       if (res.name && !name.value.trim()) { name.value = res.name; filled++; }
       // Only fill gaps, never overwrite what the user typed.
@@ -584,10 +590,10 @@ function pageTemplates() {
 }
 
 // ── Category editor ─────────────────────────────────────────────────────────
-function pageEditor(id, templateId) {
+function pageEditor(id, templateId, part) {
   const old = id ? catById(id) || missing() : null;
-  const blank = { name: '', icon: 'package', color: '#3f7fbf', unit_one: 'Stück', unit_many: 'Stück', name_label: 'Name', warn_days: 30,
-    fields: [{ key: 'notes', label: 'Notizen', type: 'textarea', options: [], unit: '', card: true, filter: false, hidden: false }] };
+  const blank = { name: '', icon: 'package', color: '#3f7fbf', unit_one: 'Stück', unit_many: 'Stück', name_label: 'Name', warn_days: 30, scan_prompt: '', chat_prompt: '',
+    fields: [{ key: 'notes', label: 'Notizen', type: 'textarea', options: [], unit: '', card: true, filter: false, hidden: false, chat: true }] };
   const source = old || (templateId === 'eigene' ? blank : S.templates.find(t => t.id === templateId)) || missing();
   const c = structuredClone(source);
   const touch = () => { leaveCheck = true; };
@@ -622,7 +628,8 @@ function pageEditor(id, templateId) {
         ['number', 'text', 'select', 'year'].includes(f.type) && h('div', { class: 'field wide' }, h('label', {}, 'Einheit (optional, z. B. g, cm, Min.)',
           h('input', { value: f.unit, maxlength: 20, oninput: ev => { f.unit = ev.target.value; } }))),
         toggle('card', 'Auf der Karte und in der Tabelle zeigen'),
-        !['textarea', 'url'].includes(f.type) && toggle('filter', 'Als Filter anbieten'));
+        !['textarea', 'url'].includes(f.type) && toggle('filter', 'Als Filter anbieten'),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.chat !== false, onchange: ev => { f.chat = ev.target.checked; } }), 'Dem Assistenten mitgeben'));
       return h('div', { class: 'field-row' + (f.hidden ? ' is-hidden' : '') },
         h('div', { class: 'field-main' },
           h('span', { class: 'arrows' }, iconBtn('arrow-up', 'Nach oben', move(-1), '', { disabled: i === 0 }), iconBtn('arrow-down', 'Nach unten', move(1), '', { disabled: i === c.fields.length - 1 })),
@@ -637,9 +644,28 @@ function pageEditor(id, templateId) {
   }
   drawFields();
   const addField = btn('Feld hinzufügen', () => {
-    const f = { key: '', label: '', type: 'text', options: [], unit: '', card: true, filter: false, hidden: false };
+    const f = { key: '', label: '', type: 'text', options: [], unit: '', card: true, filter: false, hidden: false, chat: true };
     c.fields.push(f); open.add(f); touch(); drawFields(c.fields.length - 1);
   }, '', 'plus');
+
+  // A template with the same name or the built-in text serves as suggestion.
+  const suggestion = key => (S.templates.find(t => t.name === c.name.trim()) || {})[key] || (key === 'chat_prompt' ? S.default_chat_prompt : '');
+  const prompt = (key, label, hint, placeholder) => {
+    const area = h('textarea', { id: 'c-' + key, rows: 9, maxlength: 8000, value: c[key] || '', placeholder, oninput: ev => { c[key] = ev.target.value; } });
+    return h('div', { class: 'panel' }, h('label', { for: 'c-' + key }, h('strong', {}, label)), h('p', { class: 'sub', style: { margin: '.25rem 0 .75rem' } }, hint), area,
+      h('div', { class: 'bar', style: { margin: '.75rem 0 0' } }, btn('Vorschlag einsetzen', guard(async () => {
+        const s = suggestion(key);
+        if (!s) return toast('Für diese Kategorie gibt es keinen Vorschlag');
+        if (area.value.trim() && area.value !== s && !await ask('Text ersetzen?', 'Dein bisheriger Text wird durch den Vorschlag ersetzt.', 'Ersetzen')) return;
+        area.value = c[key] = s; touch();
+      }), '', 'sparkles')));
+  };
+  const aiPart = h('div', { style: { 'scroll-margin-top': '70px' } }, h('h2', {}, 'KI-Anweisungen'),
+    prompt('scan_prompt', 'Beim Erfassen', 'Wird bei «Mit KI ausfüllen» mitgegeben. Nenne die Felder beim Namen und beschreibe, was hinein soll. Angaben wie Kaufpreis, Lagerort, Bewertung oder Kaufdatum füllt die KI nur aus, wenn du sie hier erwähnst.',
+      'z. B. «Set-Nummer: die 4- bis 6-stellige Zahl auf der Schachtel. Teile: Anzahl laut Schachtel, nicht raten.»'),
+    prompt('chat_prompt', 'Für den Assistenten', 'Bestimmt, wie der Assistent bei dieser Kategorie antwortet, und wird bei jeder Frage mitgegeben. Leer = Standard. Die Liste deiner Einträge erhält er automatisch.',
+      'z. B. «Du bist LEGO-Experte. Schlage nur Sets vor, die zu meinen Themenwelten passen.»'));
+  if (part === 'ki') setTimeout(() => aiPart.scrollIntoView(), 80);
 
   const send = confirm => {
     const payload = { ...c, confirm };
@@ -673,7 +699,7 @@ function pageEditor(id, templateId) {
       h('div', { class: 'wide' }, h('span', { class: 'label' }, 'Symbol'), icons))),
     h('h2', {}, 'Informationsfelder'),
     h('p', { class: 'sub', style: { 'margin-bottom': '.75rem' } }, 'Name, Menge und Foto hat jeder Eintrag. Alles Weitere bestimmst du hier: umbenennen, Typ ändern, verschieben, ausblenden, löschen.'),
-    rows, addField,
+    rows, addField, aiPart,
     h('div', { class: 'sticky-foot' }, h('a', { class: 'btn', href: old ? '#k/' + old.id : '#neu' }, 'Abbrechen'), save));
   return { nodes: [page], narrow: true };
 }
@@ -728,6 +754,205 @@ async function pageStats(id) {
       s.groups.map(g => h('section', { class: 'panel' }, h('h2', {}, g.label), bars(g.values), g.more ? h('p', { class: 'sub' }, `und ${g.more} weitere`) : '')))] };
 }
 
+// ── Assistant ───────────────────────────────────────────────────────────────
+/** Small, safe Markdown subset: builds DOM nodes, never HTML strings. */
+function markdown(source, onItem) {
+  const inline = str => {
+    const out = [], re = /\*\*(.+?)\*\*|\*([^*\s][^*]*)\*|`([^`]+)`|\[((?:[^[\]]|\[[^[\]]*\])*)\]\(([^)\s]+)\)/g;
+    let at = 0, m;
+    while ((m = re.exec(str))) {
+      out.push(str.slice(at, m.index));
+      at = re.lastIndex;
+      const item = m[5] && m[5].match(/^item:(\d+)$/);
+      if (m[1]) out.push(h('strong', {}, inline(m[1])));
+      else if (m[2]) out.push(h('em', {}, inline(m[2])));
+      else if (m[3]) out.push(h('code', {}, m[3]));
+      else if (item) out.push(h('button', { type: 'button', class: 'item-link', onclick: () => onItem(Number(item[1])) }, m[4]));
+      else if (/^https?:\/\//.test(m[5])) out.push(h('a', { href: m[5], target: '_blank', rel: 'noopener noreferrer' }, m[4]));
+      else out.push(m[4]);
+    }
+    return [...out, str.slice(at)];
+  };
+  const nodes = [];
+  let list = null, para = null;
+  for (const line of source.split('\n')) {
+    const li = line.match(/^\s*(?:([-*•])|\d+[.)])\s+(.*)/), head = line.match(/^#{1,6}\s+(.*)/);
+    if (li) {
+      const tag = li[1] ? 'ul' : 'ol';
+      para = null;
+      if (!list || list.localName !== tag) nodes.push(list = h(tag, tag === 'ol' ? { start: parseInt(line, 10) } : {}));
+      list.append(h('li', {}, inline(li[2])));
+    } else if (!line.trim()) { para = null; if (list && list.localName === 'ul') list = null; }
+    else if (head) { list = para = null; nodes.push(h('p', {}, h('strong', {}, inline(head[1])))); }
+    else if (list && /^\s{2,}/.test(line)) list.lastChild.append(h('br'), ...inline(line.trim()));
+    else {
+      list = null;
+      if (para) para.append(h('br'), ...inline(line)); else nodes.push(para = h('p', {}, inline(line)));
+    }
+  }
+  return nodes;
+}
+
+async function pageAssistant(categoryId, chatId) {
+  const mine = renderId;
+  const title = h('h1', {}, icon('message-circle'), 'Assistent');
+  if (!S.categories.length || !S.ai) return { narrow: true, nodes: [h('div', { class: 'bar' }, title), h('div', { class: 'empty-state' }, icon('message-circle'),
+    h('p', {}, S.ai ? 'Lege zuerst eine Kategorie an.' : 'Der Assistent braucht einen KI-Anbieter. Trage ihn in Home Assistant auf der Konfigurationsseite des Add-ons ein.'),
+    S.ai ? h('a', { class: 'btn primary', href: '#neu' }, 'Kategorie hinzufügen') : null)] };
+  const cat = categoryId ? catById(categoryId) || missing() : catById(store.get('assistant')) || S.categories[0];
+  store.set('assistant', cat.id);
+  let chat = chatId ? Number(chatId) : null, image = null, sending = false;
+  if (!categoryId) {
+    // Continue a conversation from the last hour, otherwise start fresh.
+    const [last] = (await api(`categories/${cat.id}/chats`)).chats;
+    if (last && Date.now() - new Date(last.updated) < 36e5) chat = last.id;
+  }
+  const alive = () => mine === renderId;
+  const address = () => {
+    const hash = `#assistent/${cat.id}` + (chat ? '/' + chat : '');
+    if (location.hash !== hash) history.replaceState(null, '', hash);
+    currentHash = hash;
+  };
+
+  const pick = h('select', { 'aria-label': 'Kategorie', style: { width: 'auto' }, onchange: () => go('assistent/' + pick.value) },
+    S.categories.map(c => h('option', { value: c.id, selected: c.id === cat.id }, c.name)));
+  const thread = h('div', { class: 'thread', role: 'log', 'aria-live': 'polite' });
+  const box = h('textarea', { rows: 1, placeholder: `Frage zu «${cat.name}»`, 'aria-label': 'Nachricht', maxlength: 4000,
+    oninput: grow, onkeydown: ev => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && matchMedia('(hover: hover)').matches) { ev.preventDefault(); submit(); } } });
+  const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: guard(attach) });
+  const clip = iconBtn('camera', 'Foto anhängen', () => file.click());
+  const sendBtn = iconBtn('send', 'Senden', () => submit(), 'send');
+  const attached = h('div', { class: 'attached', hidden: true });
+
+  function grow() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, 160) + 'px'; }
+  function lock(on) { sending = on; sendBtn.disabled = clip.disabled = on; }
+  function showAttached() {
+    attached.hidden = !image;
+    attached.replaceChildren(...(image ? [h('img', { src: photoUrl(image), alt: 'Angehängtes Foto' }), iconBtn('x', 'Foto entfernen', () => { image = null; showAttached(); })] : []));
+  }
+  async function attach() {
+    if (!file.files[0]) return;
+    const form = new FormData();
+    form.append('image', file.files[0]);
+    file.value = '';
+    lock(true);
+    try { image = (await api('images', 'POST', form)).image; } finally { lock(false); }
+    showAttached();
+  }
+  const openItem = guard(async id => { const { item } = await api('items/' + id); await loadState(); viewItem(catById(item.category_id), item); });
+
+  function card(m) {
+    const { state, proposal: p, item_id } = m.action;
+    if (state === 'unusable') return h('p', { class: 'sub' }, icon('triangle-alert'), ' Der Vorschlag war nicht lesbar. Formuliere die Änderung bitte noch einmal.');
+    const label = { add: 'Hinzufügen', edit: 'Ändern', delete: 'Löschen' }[p.kind];
+    const rows = [];
+    const row = (name, value, old) => rows.push(h('dt', {}, name), h('dd', {}, old !== undefined && old !== '' ? [h('s', {}, old), ' → '] : null, value));
+    if (p.new_name) row(cat.name_label, p.new_name, p.name);
+    if (p.quantity !== undefined) row('Menge', units(cat, p.quantity), p.old_quantity === undefined ? undefined : num(p.old_quantity));
+    cat.fields.filter(f => p.data && f.key in p.data).forEach(f => {
+      const value = p.data[f.key], old = p.old && p.old[f.key];
+      row(f.label, value === null ? 'leeren' : text(f, value), f.type === 'textarea' ? undefined : text(f, old));
+    });
+    const act = accept => busy(async () => {
+      const res = await api(`chat-messages/${m.id}/action`, 'POST', { accept });
+      if (!alive()) return;
+      m.action = res.message.action;
+      if (accept) await loadState();
+      draw();
+    });
+    const done = { done: { add: 'Hinzugefügt. Leere Felder ergänzt die KI im Hintergrund.', edit: 'Geändert.', delete: 'Gelöscht.' }[p.kind], dismissed: 'Verworfen.' }[state];
+    return h('div', { class: 'proposal' }, h('div', { class: 'proposal-head' }, p.image ? h('img', { src: photoUrl(p.image), alt: '' }) : catIcon(cat, true),
+      h('div', {}, h('span', { class: 'sub' }, state === 'pending' ? `Vorschlag: ${label} (noch nicht gespeichert)` : label), h('strong', {}, p.name))), h('dl', {}, rows),
+      done ? h('p', { class: 'sub' }, icon(state === 'done' ? 'check' : 'x'), ' ' + done, ' ',
+        state === 'done' && p.kind !== 'delete' ? h('button', { type: 'button', class: 'item-link', onclick: () => openItem(item_id) }, 'Eintrag öffnen') : null)
+        : h('div', { class: 'bar' }, btn('Verwerfen', act(false)), btn(label, act(true), p.kind === 'delete' ? 'danger' : 'primary', p.kind === 'delete' ? 'trash-2' : 'check')));
+  }
+  let messages = [];
+  function draw() {
+    if (!messages.length) {
+      const ideas = ['Gib mir einen Überblick über meine Sammlung.', visible(cat).some(f => f.type.startsWith('expiry')) ? 'Was sollte ich als Nächstes verbrauchen?' : null, 'Was fehlt in meiner Sammlung?'].filter(Boolean);
+      thread.replaceChildren(h('div', { class: 'empty-state' }, catIcon(cat), h('p', {}, `Frag etwas zu «${cat.name}» oder schicke ein Foto. Der Assistent kann auch Einträge vorschlagen, gespeichert wird erst nach deiner Bestätigung.`),
+        h('div', { class: 'quick' }, ideas.map(q => h('button', { type: 'button', onclick: () => { box.value = q; submit(); } }, q)))));
+      return;
+    }
+    thread.replaceChildren(...messages.map(m => h('div', { class: 'msg ' + m.role + (m.state === 'failed' ? ' failed' : '') },
+      m.image ? h('a', { href: photoUrl(m.image), target: '_blank', rel: 'noopener' }, h('img', { src: photoUrl(m.image), alt: 'Foto' })) : null,
+      m.state === 'pending' ? h('p', { class: 'sub' }, icon('loader-circle lucide-spin'), ' Denkt nach …')
+        : m.role === 'user' ? h('p', {}, m.content) : markdown(m.content, openItem),
+      m.action ? card(m) : null)));
+  }
+  const toEnd = () => window.scrollTo({ top: document.documentElement.scrollHeight });
+  async function load() {
+    const res = await api('chats/' + chat);
+    messages = res.messages;
+    if (!alive()) return false;
+    draw();
+    return messages.some(m => m.state === 'pending');
+  }
+  async function follow() {
+    lock(true);
+    let misses = 0;
+    while (alive()) {
+      await new Promise(r => setTimeout(r, 1500));
+      if (!alive()) return;
+      try {
+        const { messages: now } = await api('chats/' + chat);
+        misses = 0;
+        if (!alive()) return;
+        if (now.some(m => m.state === 'pending')) continue;
+        messages = now; draw(); toEnd();
+        break;
+      } catch (e) { if (e.status === 404 || ++misses > 5) { lock(false); throw e; } }
+    }
+    lock(false);
+  }
+  const submit = guard(async () => {
+    const message = box.value.trim();
+    if (sending || (!message && !image)) return;
+    lock(true);
+    try {
+      const res = await api(`categories/${cat.id}/chat`, 'POST', { message, image, chat_id: chat });
+      if (!alive()) return;
+      chat = res.chat_id; image = null; box.value = '';
+      address(); grow(); showAttached();
+      await load(); toEnd();
+    } catch (e) { lock(false); throw e; }
+    await follow();
+  });
+
+  const showHistory = guard(async () => {
+    const { chats } = await api(`categories/${cat.id}/chats`);
+    const d = openDialog('Unterhaltungen: ' + cat.name, { small: true });
+    const empty = () => h('p', { class: 'sub' }, 'Noch keine Unterhaltungen.');
+    d.content.append(...(chats.length ? chats.map(c => {
+      const row = h('div', { class: 'log' }, h('div', { class: 'grow' }, h('button', { type: 'button', onclick: () => { d.close(); go(`assistent/${cat.id}/${c.id}`); } }, c.title),
+        h('div', { class: 'sub' }, day(c.updated) + ', ' + c.updated.slice(11, 16))), iconBtn('trash-2', `«${c.title}» löschen`, guard(async () => {
+        if (!await ask('Unterhaltung löschen?', `«${c.title}» wird endgültig gelöscht. Deine Einträge bleiben erhalten.`, 'Löschen')) return;
+        await api('chats/' + c.id, 'DELETE');
+        row.remove();
+        if (c.id === chat) { d.close(); go('assistent/' + cat.id); } else if (!d.content.children.length) d.content.append(empty());
+      })));
+      return row;
+    }) : [empty()]));
+  });
+  const showPrompt = guard(async () => {
+    const { prompt } = await api(`categories/${cat.id}/chat-prompt`);
+    const d = openDialog('Was die KI erhält');
+    d.content.append(h('p', { class: 'sub' }, `Dieser Text geht mit jeder Frage an «${S.ai_provider}», dazu die Unterhaltung und angehängte Fotos. Den ersten Teil bestimmst du in der Kategorie.`), h('pre', { class: 'prompt' }, prompt));
+    d.foot.append(h('a', { class: 'btn', href: `#anpassen/${cat.id}/ki` }, icon('pencil'), 'Anweisungen bearbeiten'));
+  });
+
+  if (chat) {
+    address();
+    if (await load()) follow().catch(e => toast(e.message, { error: true }));
+  } else { address(); draw(); }
+  setTimeout(() => { if (alive() && messages.length) toEnd(); }, 50);
+  return { narrow: true, nodes: [
+    h('div', { class: 'bar' }, title, pick, iconBtn('history', 'Frühere Unterhaltungen', showHistory, 'bordered'), iconBtn('info', 'Was die KI erhält', showPrompt, 'bordered'),
+      iconBtn('plus', 'Neue Unterhaltung', () => { history.replaceState(null, '', '#assistent/' + cat.id); render(); }, 'bordered')),
+    thread, h('div', { class: 'composer' }, attached, h('div', { class: 'composer-row' }, clip, box, sendBtn, file))] };
+}
+
 // ── Settings ────────────────────────────────────────────────────────────────
 function pageSettings() {
   const pick = (key, label, options, fallback) => h('div', { class: 'field' }, h('label', { for: 's-' + key }, label),
@@ -751,8 +976,8 @@ function pageSettings() {
     h('section', { class: 'panel' }, h('h2', {}, 'Sicherung'), h('p', { class: 'sub', style: { 'margin-bottom': '.75rem' } },
       'Die ZIP-Datei enthält alles inklusive Fotos, dazu pro Kategorie eine CSV-Tabelle für Excel. Beim Einlesen wird nur ergänzt, was fehlt. Nichts wird überschrieben.'),
       h('div', { class: 'bar' }, h('a', { class: 'btn', href: 'api/export', download: '' }, icon('download'), 'Exportieren'), btn('Importieren', () => file.click(), '', 'upload'), file)),
-    h('section', { class: 'panel' }, h('h2', {}, 'KI-Fotoerkennung'), h('p', { class: 'sub' }, S.ai
-      ? `Aktiv über «${S.ai_provider}». Im Eintrag nach dem Foto auf «Mit KI ausfüllen» tippen. Das Foto wird dabei an diesen Anbieter gesendet.`
+    h('section', { class: 'panel' }, h('h2', {}, 'KI'), h('p', { class: 'sub' }, S.ai
+      ? `Aktiv über «${S.ai_provider}». Beim Erfassen auf «Mit KI ausfüllen» tippen, mit Foto oder nur mit Namen. Der Assistent beantwortet Fragen zu deinen Sammlungen. Fotos und Einträge gehen dabei an diesen Anbieter. Anweisungen gibst du pro Kategorie unter «Kategorie anpassen».`
       : 'Nicht eingerichtet. Anbieter und Schlüssel trägst du in Home Assistant auf der Konfigurationsseite des Add-ons ein.')),
     h('p', { class: 'sub' }, 'Collection Tracker ' + document.body.dataset.version)] };
 }
