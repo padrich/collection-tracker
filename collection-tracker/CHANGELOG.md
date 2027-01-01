@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1
+
+- **The sidebar panel is now visible to non-admin users** (`panel_admin: false`). Before, Home Assistant only showed it to administrators.
+- Security note: the app has no login of its own, so every Home Assistant user, including guest accounts, can now open it and change or delete items.
+
+*Deutsch: Das Panel in der Seitenleiste ist jetzt auch für Nicht-Admins sichtbar. Achtung: Alle Home-Assistant-Nutzer, auch Gäste, haben damit vollen Zugriff auf die App.*
+
 ## 1.3.0
 
 - **AI instructions for adding items in all 30 templates**, in English and German. New categories get them automatically. For categories you already have: **Edit category → AI instructions → Insert suggestion**.
